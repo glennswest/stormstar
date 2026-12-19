@@ -33,13 +33,16 @@ def main():
     work = pathlib.Path(tempfile.mkdtemp(prefix='stormstar-apt-'))
     port = 18585
     base = f'http://127.0.0.1:{port}'
-    token = run(BIN, 'token', '--name', 'apt-test', '--can', 'upload,promote').strip()
+    upload_token = run(BIN, 'token', '--name', 'apt-build', '--can', 'upload').strip()
+    promote_token = run(BIN, 'token', '--name', 'apt-release', '--can', 'promote').strip()
     config = work / 'stormstar.toml'
     config.write_text(
         f'listen = "127.0.0.1:{port}"\ndata_dir = "{work}/data"\n'
         '[[channels]]\nname = "storm-rust"\n'
-        f'[[tokens]]\nname = "apt-test"\nsha256 = "{hashlib.sha256(token.encode()).hexdigest()}"\n'
-        'can = ["upload", "promote"]\n'
+        f'[[tokens]]\nname = "apt-build"\nsha256 = "{hashlib.sha256(upload_token.encode()).hexdigest()}"\n'
+        'can = ["upload"]\n'
+        f'[[tokens]]\nname = "apt-release"\nsha256 = "{hashlib.sha256(promote_token.encode()).hexdigest()}"\n'
+        'can = ["promote"]\n'
     )
     log = open(work / 'server.log', 'w')
     server = subprocess.Popen([BIN, '--config', config, 'serve'], stdout=log, stderr=log)
@@ -63,15 +66,27 @@ def main():
             })
             request = urllib.request.Request(
                 f'{base}/api/v1/channels/storm-rust/deb/packages?{query}', data=data,
-                headers={'Authorization': 'Bearer ' + token}, method='POST',
+                headers={'Authorization': 'Bearer ' + upload_token}, method='POST',
             )
             get(request)
         print(json.dumps({'test': 'upload-debs', 'status': 'pass'}), flush=True)
+        forbidden = urllib.request.Request(
+            base + '/api/v1/channels/storm-rust/deb/promote',
+            data=b'{"to":"test"}',
+            headers={'Authorization': 'Bearer ' + upload_token, 'Content-Type': 'application/json'},
+            method='POST',
+        )
+        try:
+            get(forbidden)
+            raise AssertionError('upload-only account promoted a deb channel')
+        except urllib.error.HTTPError as error:
+            assert error.code == 403, error.code
+        print(json.dumps({'test': 'upload-account-scope', 'status': 'pass'}), flush=True)
         for env in ('test', 'prod'):
             request = urllib.request.Request(
                 base + '/api/v1/channels/storm-rust/deb/promote',
                 data=json.dumps({'to': env}).encode(),
-                headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
+                headers={'Authorization': 'Bearer ' + promote_token, 'Content-Type': 'application/json'},
                 method='POST',
             )
             get(request)
