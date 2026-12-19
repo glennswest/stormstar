@@ -18,8 +18,9 @@ route read `CARGO_PKG_VERSION`), plus `Cargo.lock` and this line.
 - `test/`: the test container (stormcentral `docs/test-standard.md`).
 
 ## Build and test
-`sc-build deploy/build.sh`: stub check, clippy with warnings denied, `cargo test`,
-then the test container's program with real `dnf` installs for both architectures.
+`SC_BUILD_LARGE=1 sc-build --wait deploy/build.sh`: the stub check, then at once clippy
+with warnings denied, `cargo test`, the test container's program with real `dnf`
+installs for both architectures, and the aarch64 binary cross-built.
 There is no toolchain on the session VM.
 
 Database models are encoded with bincode: a field added to an existing model makes

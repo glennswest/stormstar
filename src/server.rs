@@ -32,7 +32,8 @@ pub fn app(config: Config) -> anyhow::Result<Router> {
         progress: progress.clone(),
     }))
     .merge(web::routes().with_state(web::WebState { db: database, config: config.clone(), progress }))
-    // The path the component registry probes.
+    // What a pod's probes ask.
+    .route("/healthz", axum::routing::get(api::health))
     .route("/health", axum::routing::get(api::health))
     .merge(api::channels::routes().with_state(ChannelState { channels: channels.clone(), tokens, config }));
     Ok(app.layer(axum::middleware::from_fn_with_state(channels, auth::guard_channels)))

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The project's build and test: `sc-build deploy/build.sh`. Three independent
+# The project's build and test: `sc-build deploy/build.sh`. Independent
 # parts at once, each reported whatever the others do: lints, unit and API
-# tests, and the release binary with the test container's own program over it.
+# tests, the release binary with the test container's own program over it, and
+# on x86_64 the aarch64 binary, cross-built as the component's image build does.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 deploy/check-stubs.sh || exit 1
@@ -16,6 +17,11 @@ cargo test --locked --no-fail-fast >"$logs/tests" 2>&1 &
 tests=$!
 deploy/test-dnf.sh "${STORMSTAR_SUITE:-medium}" >"$logs/dnf" 2>&1 &
 dnf=$!
+cross=
+if [ "$(uname -m)" = x86_64 ]; then
+  CARGO_TARGET_DIR="$target/cross" deploy/cross-aarch64.sh >"$logs/aarch64" 2>&1 &
+  cross=$!
+fi
 
 failed=0
 finish() {
@@ -29,4 +35,5 @@ finish() {
 finish lints "$lints"
 finish tests "$tests"
 finish dnf "$dnf"
+[ -z "$cross" ] || finish aarch64 "$cross"
 exit "$failed"

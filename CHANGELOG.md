@@ -9,7 +9,7 @@
 - **Export** for stormchannel: signed repository, provenance and signed manifest in one tar (`docs/export-format.md`)
 - `stormstar channel` and `stormstar token` commands
 - Test container (`test/`) with real dnf installs on both architectures; `deploy/build.sh`
-- `/health`, the path the component registry probes; a clean stop on SIGTERM
+- `/healthz` and `/health` for probes; a clean stop on SIGTERM
 
 ### Fixed
 - `[tls]` was read and ignored: the server spoke plain HTTP. It serves TLS now, beside plain HTTP with `tls.listen`

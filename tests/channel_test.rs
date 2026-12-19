@@ -145,6 +145,14 @@ fn rpm(name: &str, version: &str, arch: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn health_answers() {
+    let s = Server::start();
+    for path in ["/healthz", "/health", "/api/v1/health"] {
+        assert_eq!(s.json(path).await["version"], env!("CARGO_PKG_VERSION"), "{path}");
+    }
+}
+
+#[tokio::test]
 async fn an_empty_channel_is_a_valid_signed_repository() {
     let s = Server::start();
     assert!(s.repository("library", "x86_64").await.is_empty());
