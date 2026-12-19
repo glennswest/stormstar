@@ -6,6 +6,8 @@
 - **Channels of our own packages (#9)**: `storm-rust` for x86_64 and aarch64, each a content view with Library → Test → Prod. Published versions are immutable signed repositories on disk; promotions are kept as a history with a rising serial
 - **Upload API**: bearer tokens with `upload` and `promote` rights, source repository, commit and sha256 recorded per package, each RPM and `repomd.xml` signed with the channel's key
 - **dnf access**: `/channels/<name>/<env>.repo`, with `gpgcheck` and `repo_gpgcheck` on
+- **APT channels (#9)**: authenticated deb upload, immutable Library → Test → Prod versions per architecture, signed Release metadata, provenance, and signed exports; a Debian container installs both architecture packages with apt
+- **forge1 deployment inputs (#11)**: `deploy/forge1.py` applies a digest pinned pod, Service, PVC, TLS Secret and scoped account config through the apiserver
 - **Export** for stormchannel: signed repository, provenance and signed manifest in one tar (`docs/export-format.md`)
 - `stormstar channel` and `stormstar token` commands
 - Test container (`test/`) with real dnf installs on both architectures; `deploy/build.sh`

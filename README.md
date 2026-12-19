@@ -4,7 +4,7 @@ Lightweight RPM and APT content management for edge deployments. Single static R
 
 ## Features
 
-- **Channels of our own packages**: authenticated upload with source commit and sha256, signing, Library → Test → Prod, for x86_64 and aarch64, and a signed export for the public upstream ([docs/channels.md](docs/channels.md), [export format](docs/export-format.md))
+- **Channels of our own packages**: authenticated RPM and deb upload with source commit and sha256, signed repository metadata, Library → Test → Prod for x86_64 and aarch64, and signed exports for the public upstream ([docs/channels.md](docs/channels.md), [export format](docs/export-format.md))
 - **RPM repository sync** from upstream mirrors (repomd.xml, primary.xml.gz, updateinfo.xml)
 - **APT (Deb) repository sync** from upstream mirrors (Release, Packages.gz per component/arch)
 - Standalone errata sync — re-fetch errata across all synced RPM repos independently
@@ -34,6 +34,14 @@ cargo build --release
 ```
 
 Access the web UI at `http://localhost:8585/`
+
+StormCOS builds the x86_64 and aarch64 golden from this repository. The
+component config is [deploy/stormstar.toml](deploy/stormstar.toml); data belongs
+on its kept `stormstar-data` volume. The forge1 pod deployment program is
+[deploy/forge1.py](deploy/forge1.py). It takes a digest pinned image, a forge CA
+signed TLS pair for forge1's IP, and separate upload and promotion token files.
+It applies the Namespace, PVC, Secret, ConfigMap, Deployment and Service through
+forge1's apiserver.
 
 ## Architecture
 

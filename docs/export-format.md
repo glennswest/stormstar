@@ -61,3 +61,20 @@ storm-rust/x86_64/repodata/<sha256>-{primary,filelists,other}.xml.gz
    `repomd.xml.asc` and `repomd.xml`. Only `repomd.xml*` ever changes under its
    name. Keep the metadata files of the version before for clients that read the older
    `repomd.xml`.
+
+## APT export
+
+The deb half uses `GET /api/v1/channels/storm-rust/deb/export/prod/x86_64`
+and `aarch64`, with `format: stormstar-apt-export/1`. Its tar root is
+`storm-rust/<arch>/apt/`, holding `export.json`, `export.json.asc`, the armored
+`KEY.gpg`, `pool/main/<sha256>.deb`, and `dists/storm-rust/` with `Release`,
+`Release.gpg`, and `main/binary-<amd64|arm64>/Packages[.gz]`. The manifest
+contains the same channel, architecture, environment, version, serial,
+signing-key fingerprint and file hashes, plus each deb's source repository,
+commit, size, SHA-256, uploader and upload time.
+
+The mirror pins the channel's public key, verifies `export.json.asc`, checks
+every file against the manifest and refuses a non-increasing serial. It then
+publishes the pool and Packages files before making the new `Release` and
+`Release.gpg` visible together. APT verifies the detached Release signature;
+debs themselves are checked against the hashes in signed metadata.

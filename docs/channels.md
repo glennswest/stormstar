@@ -1,17 +1,19 @@
 # Channels: our own packages
 
-StormStar on forge is the source of our RPMs. A **channel** is a signed rpm-md
-repository per architecture, with its own lifecycle:
+StormStar on forge is the source of our RPMs and debs. A **channel** has signed
+rpm-md and APT repositories per architecture, each with its own lifecycle:
 
 ```
 upload → Library → Test → Prod → export → stormchannel (the public upstream)
 ```
 
-- A channel `storm-rust` has a repository and a content view for each
-  architecture: `storm-rust-x86_64` and `storm-rust-aarch64`.
-- An **upload** is signed with the channel's key and published at once as a new
-  version in Library, with new metadata. A `noarch` package goes to every
-  architecture in the same step.
+- The RPM half of `storm-rust` has a repository and a content view for each
+  architecture: `storm-rust-x86_64` and `storm-rust-aarch64`. The APT half
+  keeps its own immutable version and promotion history per architecture.
+- An RPM upload is signed with the channel's key and published at once as a new
+  version in Library, with new metadata. A `noarch` RPM goes to every
+  architecture in the same step. A deb upload publishes signed APT Release
+  metadata and an immutable version; an `all` deb goes to both architectures.
 - A **version** is a whole repository on disk that never changes
   (`<data_dir>/cv_versions/<id>`). Promotion moves an environment to it, so Prod
   serves the bytes that Test served.
@@ -57,6 +59,10 @@ stormstar channel upload storm-rust ktest-host.rpm \
 stormstar channel promote storm-rust --to test        # what Library has
 stormstar channel promote storm-rust --to prod        # what Test has
 stormstar channel promote storm-rust --to prod --arch x86_64 --version 7   # back out
+stormstar channel upload storm-rust sqlair_1.0.0_amd64.deb \
+  --source-repo glennswest/sqlair --source-commit "$(git rev-parse HEAD)"
+stormstar channel promote storm-rust --format deb --to test
+stormstar channel promote storm-rust --format deb --to prod
 stormstar channel list
 ```
 
@@ -82,6 +88,29 @@ are both checked against the channel's key. dnf shows the key's fingerprint the
 first time: compare it with `signing_key` in `stormstar channel list`.
 `test.repo` and `library.repo` follow the earlier environments.
 
+## Install debs from it
+
+APT reads a separate repository for each architecture. The channel's armored
+public key is at `/apt/channels/storm-rust/KEY.gpg`. Save that key as an `.asc`
+file in `/usr/share/keyrings/`, and configure the forge CA in the host's TLS
+trust store. On forge1, after its deployment is applied, the prod source for
+an amd64 host is:
+
+```
+deb [arch=amd64 signed-by=/usr/share/keyrings/storm-rust.asc] https://192.168.31.203:8585/apt/channels/storm-rust/prod/x86_64 storm-rust main
+```
+
+For arm64, change `arch=arm64` and the URL's last segment to `aarch64`.
+`apt-get update` checks `Release.gpg` against that key, and the Release file
+checks Packages and its package hashes. Use `--format deb` for package lists,
+promotion and export in `stormstar channel`.
+
+The forge1 RPM file URL, once deployed, is
+`https://192.168.31.203:8585/channels/storm-rust/prod.repo`; its key is
+`https://192.168.31.203:8585/channels/storm-rust/RPM-GPG-KEY-storm-rust`.
+The deployment uses separate `stormcentral-build` (upload only) and
+`stormstar-release` (promotion only) token hashes in its config.
+
 ## API
 
 | Route | |
@@ -91,5 +120,10 @@ first time: compare it with `signing_key` in `stormstar channel list`.
 | `POST /api/v1/channels/<name>/packages?sha256=&source_repo=&source_commit=[&build_id=]` | upload (right `upload`): 201 new, 200 already there |
 | `POST /api/v1/channels/<name>/promote` `{"to", "arch"?, "version"?}` | promote (right `promote`) |
 | `GET /api/v1/channels/<name>/export/<env>/<arch>` | the export ([format](export-format.md)); not from Library |
+| `POST /api/v1/channels/<name>/deb/packages?sha256=&source_repo=&source_commit=[&build_id=]` | deb upload (right `upload`) |
+| `GET /api/v1/channels/<name>/deb`, `/deb/packages/<env>/<arch>` | APT versions and packages |
+| `POST /api/v1/channels/<name>/deb/promote` | APT promotion (right `promote`) |
+| `GET /api/v1/channels/<name>/deb/export/<env>/<arch>` | signed APT export |
+| `GET /apt/channels/<name>/KEY.gpg`, `/apt/channels/<name>/<env>/<arch>/…` | APT key and repository |
 | `GET /channels/<name>/<env>.repo`, `/channels/<name>/RPM-GPG-KEY-<name>` | for dnf |
 | `GET /channels/<name>/<env>/<arch>/…` | the repository |
