@@ -12,6 +12,7 @@ cargo build --release --locked --target "$target" --bin stormstar --example mkrp
 built="${CARGO_TARGET_DIR:-target}/$target/release"
 rm -rf test/out
 mkdir -p test/out/rpms
+mkdir -p test/out/debs
 cp "$built/stormstar" test/out/
 for version in 1.0.0 1.1.0; do
   for arch in x86_64 aarch64; do
@@ -24,5 +25,13 @@ for version in 1.0.0 1.1.0; do
   else
     "$built/examples/mkrpm" storm-demo-host "$version" 1 noarch "test/out/rpms/storm-demo-host-$version-1.noarch.rpm"
   fi
+done
+command -v nfpm >/dev/null || { echo 'nfpm is required for the APT channel test packages'; exit 1; }
+for version in 1.0.0 1.1.0; do
+  for arch in amd64 arm64; do
+    PACKAGE="storm-demo-$arch" ARCH="$arch" VERSION="$version" nfpm package \
+      --config test/apt-nfpm.yaml --packager deb \
+      --target "test/out/debs/storm-demo-$arch-$version.deb"
+  done
 done
 ls -l test/out test/out/rpms

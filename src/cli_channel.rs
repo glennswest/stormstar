@@ -9,6 +9,9 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{Config, Right, TokenConfig};
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Format { Rpm, Deb }
+
 #[derive(Args)]
 pub struct ChannelArgs {
     /// The server, e.g. https://stormstar.example:8443 (default: the configured listen address)
@@ -29,8 +32,12 @@ enum ChannelAction {
     /// Every channel, and the version each environment serves
     List,
     /// The packages an environment serves, with their source commits
-    Packages { name: String, env: String, arch: String },
-    /// Sign and publish RPMs to Library
+    Packages {
+        name: String, env: String, arch: String,
+        #[arg(long, value_enum, default_value_t = Format::Rpm)]
+        format: Format,
+    },
+    /// Publish RPMs or debs to Library; RPMs are signed, debs get signed APT metadata
     Upload {
         name: String,
         #[arg(required = true)]
@@ -57,6 +64,8 @@ enum ChannelAction {
         /// An earlier version, to back one out (default: the newest)
         #[arg(long, requires = "arch")]
         version: Option<u32>,
+        #[arg(long, value_enum, default_value_t = Format::Rpm)]
+        format: Format,
     },
     /// Write what an environment serves as one tar, for the public upstream
     Export {
@@ -65,6 +74,8 @@ enum ChannelAction {
         arch: String,
         #[arg(long)]
         out: PathBuf,
+        #[arg(long, value_enum, default_value_t = Format::Rpm)]
+        format: Format,
     },
 }
 
@@ -72,23 +83,29 @@ pub async fn handle(config: &Config, args: ChannelArgs) -> Result<()> {
     let api = Api::new(config, &args)?;
     match args.action {
         ChannelAction::List => print(&api.get("channels").await?.json().await?),
-        ChannelAction::Packages { name, env, arch } => {
-            print(&api.get(&format!("channels/{name}/packages/{env}/{arch}")).await?.json().await?)
+        ChannelAction::Packages { name, env, arch, format } => {
+            let path = match format {
+                Format::Rpm => format!("channels/{name}/packages/{env}/{arch}"),
+                Format::Deb => format!("channels/{name}/deb/packages/{env}/{arch}"),
+            };
+            print(&api.get(&path).await?.json().await?)
         }
         ChannelAction::Upload { name, files, source_repo, source_commit, build_id } => {
             for file in &files {
                 let data = tokio::fs::read(file).await.with_context(|| file.display().to_string())?;
                 let sha256 = hex::encode(Sha256::digest(&data));
+                let is_deb = file.extension().is_some_and(|ext| ext == "deb");
+                let path = if is_deb { format!("channels/{name}/deb/packages") } else { format!("channels/{name}/packages") };
                 let request = api
                     .http
-                    .post(api.path(&format!("channels/{name}/packages")))
+                    .post(api.path(&path))
                     .query(&[
                         ("sha256", sha256.as_str()),
                         ("source_repo", &source_repo),
                         ("source_commit", &source_commit),
                         ("build_id", &build_id),
                     ])
-                    .header("content-type", "application/x-rpm")
+                    .header("content-type", if is_deb { "application/vnd.debian.binary-package" } else { "application/x-rpm" })
                     .body(data);
                 let answer: Value = api
                     .send(request, true)
@@ -100,13 +117,15 @@ pub async fn handle(config: &Config, args: ChannelArgs) -> Result<()> {
             }
             Ok(())
         }
-        ChannelAction::Promote { name, to, arch, version } => {
+        ChannelAction::Promote { name, to, arch, version, format } => {
             let body = json!({ "to": to, "arch": arch, "version": version });
-            let request = api.http.post(api.path(&format!("channels/{name}/promote"))).json(&body);
+            let path = match format { Format::Rpm => format!("channels/{name}/promote"), Format::Deb => format!("channels/{name}/deb/promote") };
+            let request = api.http.post(api.path(&path)).json(&body);
             print(&api.send(request, true).await?.json().await?)
         }
-        ChannelAction::Export { name, env, arch, out } => {
-            let response = api.get(&format!("channels/{name}/export/{env}/{arch}")).await?;
+        ChannelAction::Export { name, env, arch, out, format } => {
+            let path = match format { Format::Rpm => format!("channels/{name}/export/{env}/{arch}"), Format::Deb => format!("channels/{name}/deb/export/{env}/{arch}") };
+            let response = api.get(&path).await?;
             save(response, &out).await?;
             println!("{}", out.display());
             Ok(())

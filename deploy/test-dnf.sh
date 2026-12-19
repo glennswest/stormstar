@@ -3,7 +3,7 @@
 # dnf installs into a root of its own, as root of a user namespace.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-test/build.sh
+[ -x test/out/stormstar ] || test/build.sh
 export STORMSTAR_BIN="$PWD/test/out/stormstar" STORMSTAR_RPMS="$PWD/test/out/rpms"
 if [ "$(id -u)" = 0 ]; then
   python3 test/test.py "${1:-medium}"

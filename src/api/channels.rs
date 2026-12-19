@@ -22,11 +22,13 @@ use tower_http::services::ServeFile;
 use super::AppError;
 use crate::auth::Tokens;
 use crate::config::{Config, Right};
+use crate::content::apt_channel::{AptChannels, AptPromotion, AptView, DebRecord, UploadedDeb};
 use crate::content::channel::{ChannelView, Channels, Error, PackageView, Promoted, UploadMeta, Uploaded};
 
 #[derive(Clone)]
 pub struct ChannelState {
     pub channels: Arc<Channels>,
+    pub apt: Arc<AptChannels>,
     pub tokens: Arc<Tokens>,
     pub config: Arc<Config>,
 }
@@ -36,11 +38,18 @@ pub fn routes() -> Router<ChannelState> {
         .route("/api/v1/channels", get(list))
         .route("/api/v1/channels/{name}", get(show))
         .route("/api/v1/channels/{name}/packages", post(upload))
+        .route("/api/v1/channels/{name}/deb/packages", post(upload_deb))
+        .route("/api/v1/channels/{name}/deb/packages/{env}/{arch}", get(deb_packages))
+        .route("/api/v1/channels/{name}/deb", get(deb_views))
+        .route("/api/v1/channels/{name}/deb/promote", post(promote_deb))
+        .route("/api/v1/channels/{name}/deb/export/{env}/{arch}", get(export_deb))
         .route("/api/v1/channels/{name}/packages/{env}/{arch}", get(packages))
         .route("/api/v1/channels/{name}/promote", post(promote))
         .route("/api/v1/channels/{name}/export/{env}/{arch}", get(export))
         .route("/channels/{name}/{env}", get(channel_file))
         .route("/channels/{name}/{env}/{arch}/{*path}", get(repository))
+        .route("/apt/channels/{name}/KEY.gpg", get(apt_key))
+        .route("/apt/channels/{name}/{env}/{arch}/{*path}", get(apt_repository))
 }
 
 impl From<Error> for AppError {
@@ -70,6 +79,17 @@ async fn blocking<T: Send + 'static>(
         .map_err(AppError::from)
 }
 
+async fn apt_blocking<T: Send + 'static>(
+    apt: &Arc<AptChannels>,
+    work: impl FnOnce(&AptChannels) -> Result<T, Error> + Send + 'static,
+) -> Result<T, AppError> {
+    let apt = apt.clone();
+    tokio::task::spawn_blocking(move || work(&apt))
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .map_err(AppError::from)
+}
+
 async fn list(State(s): State<ChannelState>) -> Result<Json<Vec<ChannelView>>, AppError> {
     Ok(Json(blocking(&s.channels, |c| c.list()).await?))
 }
@@ -83,6 +103,17 @@ async fn packages(
     Path((name, env, arch)): Path<(String, String, String)>,
 ) -> Result<Json<Vec<PackageView>>, AppError> {
     Ok(Json(blocking(&s.channels, move |c| c.contents(&name, &env, &arch)).await?))
+}
+
+async fn deb_views(State(s): State<ChannelState>, Path(name): Path<String>) -> Result<Json<Vec<AptView>>, AppError> {
+    Ok(Json(apt_blocking(&s.apt, move |a| a.views(&name)).await?))
+}
+
+async fn deb_packages(
+    State(s): State<ChannelState>,
+    Path((name, env, arch)): Path<(String, String, String)>,
+) -> Result<Json<Vec<DebRecord>>, AppError> {
+    Ok(Json(apt_blocking(&s.apt, move |a| a.packages(&name, &env, &arch)).await?))
 }
 
 #[derive(Deserialize)]
@@ -132,6 +163,33 @@ async fn upload(
     Ok((status, Json(done)))
 }
 
+async fn upload_deb(
+    State(s): State<ChannelState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<UploadQuery>,
+    body: Body,
+) -> Result<(StatusCode, Json<UploadedDeb>), AppError> {
+    let uploaded_by = s.tokens.check(&headers, Right::Upload, &name)?;
+    let file = Temporary(
+        PathBuf::from(&s.config.data_dir).join("uploads").join(format!("{}.deb", uuid::Uuid::new_v4())),
+    );
+    let sha256 = receive(body, &file.0, s.config.max_upload_mib.saturating_mul(1 << 20)).await?;
+    if sha256 != q.sha256.to_ascii_lowercase() {
+        return Err(AppError::bad_request(format!("the body's sha256 is {sha256}, not the one given")));
+    }
+    let meta = UploadMeta {
+        sha256,
+        source_repo: q.source_repo,
+        source_commit: q.source_commit,
+        build_id: q.build_id,
+        uploaded_by,
+    };
+    let done = apt_blocking(&s.apt, move |a| a.upload(&name, &file.0, &meta)).await?;
+    let status = if done.created { StatusCode::CREATED } else { StatusCode::OK };
+    Ok((status, Json(done)))
+}
+
 /// Write the body to `path`; its sha256.
 async fn receive(body: Body, path: &std::path::Path, limit: u64) -> Result<String, AppError> {
     let io = |e: std::io::Error| AppError::internal(format!("storing the upload: {e}"));
@@ -176,11 +234,40 @@ async fn promote(
     Ok(Json(done))
 }
 
+async fn promote_deb(
+    State(s): State<ChannelState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<PromoteBody>,
+) -> Result<Json<std::collections::BTreeMap<String, AptPromotion>>, AppError> {
+    let by = s.tokens.check(&headers, Right::Promote, &name)?;
+    let done = apt_blocking(&s.apt, move |a| {
+        a.promote(&name, &body.to, body.arch.as_deref(), body.version, &by)
+    }).await?;
+    Ok(Json(done))
+}
+
 async fn export(
     State(s): State<ChannelState>,
     Path((name, env, arch)): Path<(String, String, String)>,
 ) -> Result<Response, AppError> {
     let export = blocking(&s.channels, move |c| c.export(&name, &env, &arch)).await?;
+    let file = tokio::fs::File::from_std(export.file);
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/x-tar")
+        .header(header::CONTENT_LENGTH, export.size)
+        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{}\"", export.file_name))
+        .header("x-stormstar-version", export.version)
+        .header("x-stormstar-serial", export.serial)
+        .body(Body::from_stream(ReaderStream::new(file)))
+        .map_err(|e| AppError::internal(e.to_string()))
+}
+
+async fn export_deb(
+    State(s): State<ChannelState>,
+    Path((name, env, arch)): Path<(String, String, String)>,
+) -> Result<Response, AppError> {
+    let export = apt_blocking(&s.apt, move |a| a.export(&name, &env, &arch)).await?;
     let file = tokio::fs::File::from_std(export.file);
     Response::builder()
         .header(header::CONTENT_TYPE, "application/x-tar")
@@ -238,5 +325,28 @@ async fn repository(
     // repomd.xml moves with a promotion; what it names never changes.
     let caching = if immutable { "public, max-age=86400, immutable" } else { "no-cache" };
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(caching));
+    Ok(response)
+}
+
+async fn apt_key(State(s): State<ChannelState>, Path(name): Path<String>) -> Result<Response, AppError> {
+    Ok(([(header::CONTENT_TYPE, "application/pgp-keys")], s.apt.public_key(&name)?.to_string()).into_response())
+}
+
+async fn apt_repository(
+    State(s): State<ChannelState>,
+    Path((name, env, arch, path)): Path<(String, String, String, String)>,
+    request: Request,
+) -> Result<Response, AppError> {
+    let immutable = !path.ends_with("/Release") && !path.ends_with("/Release.gpg");
+    let file = apt_blocking(&s.apt, move |a| a.resolve(&name, &env, &arch, &path)).await?;
+    let mut response = ServeFile::new(file)
+        .try_call(request)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .map(Body::new);
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(if immutable { "public, max-age=86400, immutable" } else { "no-cache" }),
+    );
     Ok(response)
 }

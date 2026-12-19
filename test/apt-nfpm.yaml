@@ -1,0 +1,11 @@
+name: ${PACKAGE}
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+release: "1"
+maintainer: StormStar
+description: A StormStar APT channel test package.
+license: MIT
+contents:
+  - src: test/apt-nfpm.yaml
+    dst: /usr/share/${PACKAGE}/version

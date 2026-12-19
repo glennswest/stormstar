@@ -8,7 +8,7 @@ use tokio::net::TcpListener;
 use crate::api::{self, channels::ChannelState};
 use crate::auth::{self, Tokens};
 use crate::config::Config;
-use crate::content::{channel::Channels, download, serve};
+use crate::content::{apt_channel::AptChannels, channel::Channels, download, serve};
 use crate::tls::TlsListener;
 use crate::{db, web};
 
@@ -17,6 +17,7 @@ pub fn app(config: Config) -> anyhow::Result<Router> {
     config.ensure_dirs()?;
     let database = Arc::new(db::open_db(&format!("{}/db/stormstar.db", config.data_dir))?);
     let channels = Arc::new(Channels::open(database.clone(), &config)?);
+    let apt = Arc::new(AptChannels::open(&config)?);
     let tokens = Arc::new(Tokens::new(&config.tokens)?);
     let config = Arc::new(config);
     let progress = download::new_progress_map();
@@ -35,7 +36,7 @@ pub fn app(config: Config) -> anyhow::Result<Router> {
     // What a pod's probes ask.
     .route("/healthz", axum::routing::get(api::health))
     .route("/health", axum::routing::get(api::health))
-    .merge(api::channels::routes().with_state(ChannelState { channels: channels.clone(), tokens, config }));
+    .merge(api::channels::routes().with_state(ChannelState { channels: channels.clone(), apt, tokens, config }));
     Ok(app.layer(axum::middleware::from_fn_with_state(channels, auth::guard_channels)))
 }
 

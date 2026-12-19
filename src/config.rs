@@ -36,7 +36,7 @@ pub struct Config {
     #[serde(default)]
     pub tokens: Vec<TokenConfig>,
 
-    /// Largest RPM an upload may be, in MiB.
+    /// Largest RPM or deb an upload may be, in MiB.
     #[serde(default = "default_max_upload_mib")]
     pub max_upload_mib: u64,
 }

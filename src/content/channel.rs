@@ -950,7 +950,7 @@ fn is_channel_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn check_meta(meta: &UploadMeta) -> Result<()> {
+pub(crate) fn check_meta(meta: &UploadMeta) -> Result<()> {
     let hex = |s: &str| s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     if !(matches!(meta.source_commit.len(), 40 | 64) && hex(&meta.source_commit)) {
         return Err(Error::Invalid("the source commit is the full 40 (or 64) lowercase hex digits".into()));
