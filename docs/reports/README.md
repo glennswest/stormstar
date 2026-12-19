@@ -1,0 +1,7 @@
+# stormstar snapshots
+
+One row per stormcos epic snapshot (stormcentral#2035): this repository's code at its default branch, its agent hours and lines per hour, and its session's work since the snapshot before. Each snapshot's PDF is in glennswest/stormcos's docs/reports/.
+
+| Snapshot | Day | Rust code | Test functions | Agent hours | Lines per hour | Window (since the last snapshot) |
+|---|---|---|---|---|---|---|
+| [2026-12-19](https://github.com/glennswest/stormcos/blob/HEAD/docs/reports/stormcos-size-report-2026-12-19.pdf) | Saturday | 8,811 | 37 | 8.1 | 1,088 | 12 commits, +3560 net / 4,082 added lines in 2.0 h (1,780 net, 2,041 added per hour); codex gpt-6-sol |
