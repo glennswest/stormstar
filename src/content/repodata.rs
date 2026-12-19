@@ -336,8 +336,7 @@ pub fn generate_primary(packages: &[Package]) -> String {
         writer.write_event(Event::Empty(size)).unwrap();
 
         // <location href="Packages/X/name-ver-rel.arch.rpm"/>
-        let first_letter = pkg.name.chars().next().unwrap_or('_');
-        let href = format!("Packages/{}/{}", first_letter, pkg.filename());
+        let href = super::download::rpm_local_path(pkg);
         let mut loc = BytesStart::new("location");
         loc.push_attribute(("href", href.as_str()));
         writer.write_event(Event::Empty(loc)).unwrap();

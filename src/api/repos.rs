@@ -6,11 +6,69 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{AppState, AppError};
 use crate::content::download;
-use crate::db::models::{Repository, Package};
+use crate::db::models::{Repository, RepoSyncState, Package};
+
+#[derive(Serialize)]
+struct RepositoryResponse {
+    id: String,
+    product_id: String,
+    name: String,
+    label: String,
+    url: String,
+    content_type: String,
+    arch: String,
+    sync_state: RepoSyncState,
+    last_sync: Option<String>,
+    package_count: u64,
+    errata_count: u64,
+    codename: Option<String>,
+    components: Option<String>,
+    architectures: Option<String>,
+    total_size_bytes: u64,
+    downloaded_size_bytes: u64,
+    downloaded_package_count: u64,
+    enabled: bool,
+    has_upstream_credentials: bool,
+    created_at: String,
+}
+
+impl From<Repository> for RepositoryResponse {
+    fn from(repo: Repository) -> Self {
+        let url = reqwest::Url::parse(&repo.url).map_or_else(|_| String::new(), |mut url| {
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.set_query(None);
+            url.set_fragment(None);
+            url.to_string()
+        });
+        Self {
+            id: repo.id,
+            product_id: repo.product_id,
+            name: repo.name,
+            label: repo.label,
+            url,
+            content_type: repo.content_type,
+            arch: repo.arch,
+            sync_state: repo.sync_state,
+            last_sync: repo.last_sync,
+            package_count: repo.package_count,
+            errata_count: repo.errata_count,
+            codename: repo.codename,
+            components: repo.components,
+            architectures: repo.architectures,
+            total_size_bytes: repo.total_size_bytes,
+            downloaded_size_bytes: repo.downloaded_size_bytes,
+            downloaded_package_count: repo.downloaded_package_count,
+            enabled: repo.enabled,
+            has_upstream_credentials: repo.username.is_some() || repo.password.is_some() || repo.ssl_client_cert.is_some() || repo.ssl_client_key.is_some(),
+            created_at: repo.created_at,
+        }
+    }
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -65,7 +123,7 @@ struct UpdateRepo {
     ssl_client_key: Option<String>,
 }
 
-async fn list(State(state): State<AppState>) -> Result<Json<Vec<Repository>>, AppError> {
+async fn list(State(state): State<AppState>) -> Result<Json<Vec<RepositoryResponse>>, AppError> {
     let r = state.db.r_transaction().map_err(|e| AppError::internal(e.to_string()))?;
     let items: Vec<Repository> = r.scan().primary()
         .map_err(|e| AppError::internal(e.to_string()))?
@@ -73,24 +131,24 @@ async fn list(State(state): State<AppState>) -> Result<Json<Vec<Repository>>, Ap
         .map_err(|e| AppError::internal(e.to_string()))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| AppError::internal(e.to_string()))?;
-    Ok(Json(items))
+    Ok(Json(items.into_iter().map(Into::into).collect()))
 }
 
 async fn show(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<Repository>, AppError> {
+) -> Result<Json<RepositoryResponse>, AppError> {
     let r = state.db.r_transaction().map_err(|e| AppError::internal(e.to_string()))?;
     let item: Repository = r.get().primary(id)
         .map_err(|e| AppError::internal(e.to_string()))?
         .ok_or_else(|| AppError::not_found("repository not found"))?;
-    Ok(Json(item))
+    Ok(Json(item.into()))
 }
 
 async fn create(
     State(state): State<AppState>,
     Json(body): Json<CreateRepo>,
-) -> Result<(StatusCode, Json<Repository>), AppError> {
+) -> Result<(StatusCode, Json<RepositoryResponse>), AppError> {
     let mut repo = if body.content_type == "deb" {
         Repository::new_deb(
             &body.product_id,
@@ -117,14 +175,14 @@ async fn create(
     rw.insert(repo.clone()).map_err(|e| AppError::internal(e.to_string()))?;
     rw.commit().map_err(|e| AppError::internal(e.to_string()))?;
 
-    Ok((StatusCode::CREATED, Json(repo)))
+    Ok((StatusCode::CREATED, Json(repo.into())))
 }
 
 async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateRepo>,
-) -> Result<Json<Repository>, AppError> {
+) -> Result<Json<RepositoryResponse>, AppError> {
     let rw = state.db.rw_transaction().map_err(|e| AppError::internal(e.to_string()))?;
     let old: Repository = rw.get().primary(id)
         .map_err(|e| AppError::internal(e.to_string()))?
@@ -147,7 +205,7 @@ async fn update(
     rw.update(old, updated.clone()).map_err(|e| AppError::internal(e.to_string()))?;
     rw.commit().map_err(|e| AppError::internal(e.to_string()))?;
 
-    Ok(Json(updated))
+    Ok(Json(updated.into()))
 }
 
 async fn delete(

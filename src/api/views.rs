@@ -7,7 +7,6 @@ use axum::{
     routing::get,
 };
 use serde::Deserialize;
-use uuid::Uuid;
 
 use super::{AppState, AppError};
 use crate::db::models::{ContentView, ContentViewVersion, LifecycleEnvironment};
@@ -122,41 +121,8 @@ async fn publish(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<ContentViewVersion>), AppError> {
-    let rw = state.db.rw_transaction().map_err(|e| AppError::internal(e.to_string()))?;
-    let old: ContentView = rw.get().primary(id)
-        .map_err(|e| AppError::internal(e.to_string()))?
-        .ok_or_else(|| AppError::not_found("content view not found"))?;
-
-    let new_version = old.latest_version + 1;
-
-    // Count packages across all repos in the CV
-    let mut package_count: u64 = 0;
-    let mut errata_count: u64 = 0;
-    for repo_id in &old.repo_ids {
-        if let Some(repo) = rw.get().primary::<crate::db::models::Repository>(repo_id.clone())
-            .map_err(|e| AppError::internal(e.to_string()))? {
-            package_count += repo.package_count;
-            errata_count += repo.errata_count;
-        }
-    }
-
-    let version = ContentViewVersion {
-        id: Uuid::new_v4().to_string(),
-        cv_id: old.id.clone(),
-        version: new_version,
-        package_count,
-        errata_count,
-        repo_ids: old.repo_ids.clone(),
-        published_at: chrono::Utc::now().to_rfc3339(),
-    };
-
-    let mut updated_cv = old.clone();
-    updated_cv.latest_version = new_version;
-
-    rw.insert(version.clone()).map_err(|e| AppError::internal(e.to_string()))?;
-    rw.update(old, updated_cv).map_err(|e| AppError::internal(e.to_string()))?;
-    rw.commit().map_err(|e| AppError::internal(e.to_string()))?;
-
+    let version = crate::content::view::publish(&state.db, &state.config.data_dir, &id)
+        .map_err(|e| AppError::bad_request(e.to_string()))?;
     Ok((StatusCode::CREATED, Json(version)))
 }
 
@@ -168,7 +134,7 @@ async fn promote(
     let rw = state.db.rw_transaction().map_err(|e| AppError::internal(e.to_string()))?;
 
     // Verify CV exists and version exists
-    let _cv: ContentView = rw.get().primary(id.clone())
+    let cv: ContentView = rw.get().primary(id.clone())
         .map_err(|e| AppError::internal(e.to_string()))?
         .ok_or_else(|| AppError::not_found("content view not found"))?;
 
@@ -188,6 +154,20 @@ async fn promote(
     let old_env: LifecycleEnvironment = rw.get().primary(body.env_id)
         .map_err(|e| AppError::internal(e.to_string()))?
         .ok_or_else(|| AppError::not_found("environment not found"))?;
+
+    if old_env.org_id != cv.org_id || old_env.position == 0 {
+        return Err(AppError::bad_request("target must be a non-Library environment in the same organization"));
+    }
+    let prior_id = old_env.prior_id.as_ref().ok_or_else(|| AppError::bad_request("target has no prior environment"))?;
+    let prior: LifecycleEnvironment = rw.get().primary(prior_id.clone())
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .ok_or_else(|| AppError::bad_request("prior environment not found"))?;
+    let prior_version: ContentViewVersion = rw.get().primary(prior.cv_version_id.ok_or_else(|| AppError::bad_request("prior environment has no version"))?)
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .ok_or_else(|| AppError::bad_request("prior version not found"))?;
+    if prior_version.cv_id != cv.id || prior_version.version < version.version {
+        return Err(AppError::bad_request("version has not reached the prior environment"));
+    }
 
     let mut updated_env = old_env.clone();
     updated_env.cv_version_id = Some(version.id.clone());

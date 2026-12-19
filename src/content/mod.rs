@@ -13,3 +13,4 @@ pub mod apt_channel;
 pub mod rpmmd;
 pub mod signing;
 pub mod snapshot;
+pub mod ordinary;

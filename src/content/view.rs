@@ -97,7 +97,7 @@ fn matches_rule(pkg: &Package, rule: &FilterRule) -> bool {
 }
 
 /// Publish a content view: compose, snapshot, and create a new version.
-pub fn publish(db: &Arc<Database<'static>>, cv_id: &str) -> Result<ContentViewVersion> {
+pub fn publish(db: &Arc<Database<'static>>, data_dir: &str, cv_id: &str) -> Result<ContentViewVersion> {
     let packages = compose(db, cv_id)?;
 
     let rw = db.rw_transaction()?;
@@ -129,11 +129,24 @@ pub fn publish(db: &Arc<Database<'static>>, cv_id: &str) -> Result<ContentViewVe
         published_at: chrono::Utc::now().to_rfc3339(),
     };
 
+    let mut repos = Vec::new();
+    for repo_id in &version.repo_ids {
+        repos.push(rw.get().primary::<Repository>(repo_id.clone())?
+            .ok_or_else(|| anyhow::anyhow!("selected repository is gone: {repo_id}"))?);
+    }
+    super::ordinary::build(data_dir, &version, &packages, &repos)?;
+
     let mut updated_cv = old_cv.clone();
     updated_cv.latest_version = new_version_num;
 
     rw.insert(version.clone()).map_err(|e| anyhow::anyhow!("{}", e))?;
-    rw.update(old_cv, updated_cv).map_err(|e| anyhow::anyhow!("{}", e))?;
+    rw.update(old_cv, updated_cv.clone()).map_err(|e| anyhow::anyhow!("{}", e))?;
+    let envs: Vec<LifecycleEnvironment> = rw.scan().primary()?.all()?.collect::<Result<_, _>>()?;
+    for env in envs.into_iter().filter(|e| e.org_id == updated_cv.org_id && e.position == 0) {
+        let mut updated = env.clone();
+        updated.cv_version_id = Some(version.id.clone());
+        rw.update(env, updated)?;
+    }
     rw.commit().map_err(|e| anyhow::anyhow!("{}", e))?;
 
     tracing::info!("Published content view version {} ({} packages, {} errata)",
