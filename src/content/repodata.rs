@@ -79,19 +79,15 @@ pub fn parse_repomd(xml: &str) -> Result<Vec<RepomdEntry>> {
                     }
                 }
             }
-            Ok(Event::Text(e)) => {
-                if in_checksum {
-                    if let Some(ref mut entry) = current {
-                        entry.checksum = Some(e.unescape().unwrap_or_default().to_string());
-                    }
-                    in_checksum = false;
+            Ok(Event::Text(e)) if in_checksum => {
+                if let Some(ref mut entry) = current {
+                    entry.checksum = Some(e.unescape().unwrap_or_default().to_string());
                 }
+                in_checksum = false;
             }
-            Ok(Event::End(e)) => {
-                if e.local_name().as_ref() == b"data" {
-                    if let Some(entry) = current.take() {
-                        entries.push(entry);
-                    }
+            Ok(Event::End(e)) if e.local_name().as_ref() == b"data" => {
+                if let Some(entry) = current.take() {
+                    entries.push(entry);
                 }
             }
             Ok(Event::Eof) => break,
