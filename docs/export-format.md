@@ -1,0 +1,63 @@
+# Export format: `stormstar-export/1`
+
+What StormStar hands to the public upstream (stormchannel#18). One export is
+one architecture of one environment:
+
+```
+GET /api/v1/channels/storm-rust/export/prod/x86_64   → application/x-tar
+```
+
+The `X-Stormstar-Version` and `X-Stormstar-Serial` headers repeat the manifest.
+Library cannot be exported: it has not been promoted.
+
+```
+storm-rust/x86_64/export.json                      the manifest, first in the tar
+storm-rust/x86_64/export.json.asc                  its signature
+storm-rust/x86_64/RPM-GPG-KEY-storm-rust           the channel's public key
+storm-rust/x86_64/Packages/<letter>/<file>.rpm
+storm-rust/x86_64/repodata/repomd.xml
+storm-rust/x86_64/repodata/repomd.xml.asc
+storm-rust/x86_64/repodata/<sha256>-{primary,filelists,other}.xml.gz
+```
+
+`storm-rust/x86_64/` is a whole dnf repository: served as it is, it installs.
+
+## The manifest
+
+```json
+{
+  "format": "stormstar-export/1",
+  "channel": "storm-rust", "arch": "x86_64", "environment": "prod",
+  "version": 7, "version_id": "<uuid>", "serial": 3,
+  "published_at": "<RFC 3339>", "promoted_at": "<RFC 3339>",
+  "signing_key": "<fingerprint, 40 hex digits>",
+  "files": [{ "path": "Packages/k/ktest-host-0.6.0-1.noarch.rpm", "sha256": "…", "size": 12895 }],
+  "packages": [{
+    "name": "ktest-host", "epoch": "0", "version": "0.6.0", "release": "1", "arch": "noarch",
+    "path": "Packages/k/ktest-host-0.6.0-1.noarch.rpm", "sha256": "…", "size": 12895,
+    "source_repo": "glennswest/ktest", "source_commit": "<full commit>", "build_id": "…",
+    "upload_sha256": "…", "uploaded_at": "<RFC 3339>", "signing_key": "…"
+  }]
+}
+```
+
+- Paths are relative to `<channel>/<arch>/`. `files` lists every file but the
+  manifest, its signature and the key.
+- `sha256` is of the file served, signed. `upload_sha256` is of the file the
+  build made, before signing: the one to compare with the build's own record.
+- `build_id` is left out when the uploader named none.
+- Signatures are armored, detached OpenPGP over the exact bytes, by the
+  channel's RSA key. The same key signs `repomd.xml` and every package.
+
+## What a mirror does
+
+1. Verify `export.json.asc` with the channel's key **pinned on its side**. The
+   key in the tar is for serving to hosts, not for trusting the tar.
+2. Refuse a `serial` not above the highest it accepted for that channel,
+   architecture and environment. It rises with every promotion, also when the
+   promotion goes back to an older `version`, so a replayed export is caught.
+3. Check every file against `files`, and refuse any other path.
+4. Store `Packages/` and the checksum-named `repodata/` files first, then
+   `repomd.xml.asc` and `repomd.xml`. Only `repomd.xml*` ever changes under its
+   name. Keep the metadata files of the version before for clients that read the older
+   `repomd.xml`.

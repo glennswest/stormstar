@@ -73,7 +73,9 @@ fn resolve_repo(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     repos.into_iter()
-        .find(|r| r.label == repo_label)
+        // A channel's repository (no upstream) is served promoted and signed at
+        // /channels only, never live from here.
+        .find(|r| r.label == repo_label && !r.url.is_empty())
         .ok_or_else(|| (StatusCode::NOT_FOUND, "repository not found".to_string()))
 }
 

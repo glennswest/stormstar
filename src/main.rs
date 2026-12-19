@@ -1,13 +1,11 @@
 //! StormStar — Lightweight RPM content management.
 
-use std::sync::Arc;
 use clap::Parser;
 
 use stormstar::config::Config;
-use stormstar::db;
 
 #[derive(Parser)]
-#[command(name = "stormstar", version = "0.5.0", about = "Lightweight RPM and APT content management")]
+#[command(name = "stormstar", version, about = "Lightweight RPM and APT content management")]
 struct Cli {
     /// Path to configuration file
     #[arg(short, long, default_value = "/etc/stormstar/stormstar.toml")]
@@ -57,6 +55,22 @@ enum Command {
         #[command(subcommand)]
         action: stormstar::cli::ErrataAction,
     },
+
+    /// Channels of our own packages: upload, promote, export
+    Channel(stormstar::cli_channel::ChannelArgs),
+
+    /// Make an API token: prints it once, and the configuration that admits it
+    Token {
+        /// Who holds it; recorded with each upload and promotion
+        #[arg(long)]
+        name: String,
+        /// What it may do
+        #[arg(long, value_enum, required = true, value_delimiter = ',')]
+        can: Vec<stormstar::config::Right>,
+        /// Channels it is good for (default: all)
+        #[arg(long, value_delimiter = ',')]
+        channels: Vec<String>,
+    },
 }
 
 #[tokio::main]
@@ -84,47 +98,8 @@ async fn main() -> anyhow::Result<()> {
                 .with_env_filter(filter)
                 .init();
 
-            tracing::info!("StormStar v0.5.0 starting");
-
-            // Ensure data directories
-            config.ensure_dirs()?;
-
-            // Open database
-            let db_path = format!("{}/db/stormstar.db", config.data_dir);
-            let database = db::open_db(&db_path)?;
-            tracing::info!("Database opened at {}", db_path);
-
-            let database = Arc::new(database);
-            let config = Arc::new(config);
-            let progress = stormstar::content::download::new_progress_map();
-
-            // Build API router
-            let state = stormstar::api::AppState {
-                db: database.clone(),
-                config: config.clone(),
-                progress: progress.clone(),
-            };
-            let content_state = stormstar::content::serve::ContentState {
-                db: database.clone(),
-                config: config.clone(),
-                progress: progress.clone(),
-            };
-            let web_state = stormstar::web::WebState {
-                db: database,
-                config: config.clone(),
-                progress,
-            };
-            let app = stormstar::api::router(state)
-                .merge(stormstar::content::serve::routes().with_state(content_state))
-                .merge(stormstar::web::routes().with_state(web_state));
-
-            // Bind and serve
-            let listener = tokio::net::TcpListener::bind(config.listen.as_str()).await?;
-            tracing::info!("Listening on {}", config.listen);
-
-            axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown_signal())
-                .await?;
+            tracing::info!("StormStar v{} starting", env!("CARGO_PKG_VERSION"));
+            stormstar::server::serve(config, shutdown_signal()).await?;
 
             tracing::info!("Shutdown complete");
         }
@@ -134,14 +109,19 @@ async fn main() -> anyhow::Result<()> {
         Command::Host { action } => stormstar::cli::handle_host(&config, action).await?,
         Command::Key { action } => stormstar::cli::handle_key(&config, action).await?,
         Command::Errata { action } => stormstar::cli::handle_errata(&config, action).await?,
+        Command::Channel(args) => stormstar::cli_channel::handle(&config, args).await?,
+        Command::Token { name, can, channels } => stormstar::cli_channel::token(name, can, channels)?,
     }
 
     Ok(())
 }
 
 async fn shutdown_signal() {
-    tokio::signal::ctrl_c()
-        .await
-        .expect("failed to listen for Ctrl+C");
-    tracing::info!("Received Ctrl+C, shutting down...");
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("failed to listen for SIGTERM");
+    tokio::select! {
+        r = tokio::signal::ctrl_c() => r.expect("failed to listen for Ctrl+C"),
+        _ = terminate.recv() => {}
+    }
+    tracing::info!("Shutting down...");
 }

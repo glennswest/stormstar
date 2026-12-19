@@ -1,0 +1,13 @@
+# One suite image (stormcentral docs/test-standard.md). Each run starts its own
+# stormstar in the pod, so it needs nothing of the node.
+[project]
+required = ["short"]
+
+[short]
+budget_secs = 120
+
+[medium]
+budget_secs = 900
+
+[long]
+budget_secs = 28800

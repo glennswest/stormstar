@@ -1,5 +1,23 @@
 # Changelog
 
+## [v0.6.0] — 2026-12-18
+
+### Added
+- **Channels of our own packages (#9)**: `storm-rust` for x86_64 and aarch64, each a content view with Library → Test → Prod. Published versions are immutable signed repositories on disk; promotions are kept as a history with a rising serial
+- **Upload API**: bearer tokens with `upload` and `promote` rights, source repository, commit and sha256 recorded per package, each RPM and `repomd.xml` signed with the channel's key
+- **dnf access**: `/channels/<name>/<env>.repo`, with `gpgcheck` and `repo_gpgcheck` on
+- **Export** for stormchannel: signed repository, provenance and signed manifest in one tar (`docs/export-format.md`)
+- `stormstar channel` and `stormstar token` commands
+- Test container (`test/`) with real dnf installs on both architectures; `deploy/build.sh`
+- `/health`, the path the component registry probes; a clean stop on SIGTERM
+
+### Fixed
+- `[tls]` was read and ignored: the server spoke plain HTTP. It serves TLS now, beside plain HTTP with `tls.listen`
+
+### Removed
+- The retired mkube deployment: `Containerfile`, `deploy/stormd.toml`, `deploy/stormstar.yaml`, the GitHub Actions workflow (no runner serves it), and the aarch64 cross-linker setting that broke a native build. The image is the `stormstar` component's
+- Unused `metrics` dependencies
+
 ## [v0.5.0] — 2026-04-07
 
 ### Added

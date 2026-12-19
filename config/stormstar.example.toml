@@ -16,3 +16,26 @@ log_level = "info"
 # [tls]
 # cert = "/etc/stormstar/tls/cert.pem"
 # key = "/etc/stormstar/tls/key.pem"
+# Serve TLS here as well as plain HTTP on the address above:
+# listen = "0.0.0.0:8443"
+
+# The URL hosts reach this server at, for the .repo files it hands out
+# (default: the request's own Host header)
+# public_url = "http://stormstar.example:8585"
+
+# Largest RPM an upload may be, in MiB
+# max_upload_mib = 1024
+
+# A channel of our own packages (docs/channels.md)
+# [[channels]]
+# name = "storm-rust"
+# arches = ["x86_64", "aarch64"]
+# signing_key_file = "/etc/stormstar/storm-rust.asc"   # default: made in data_dir/keys
+# key_bits = 4096                                      # of a key made here
+
+# An API token; `stormstar token` makes one
+# [[tokens]]
+# name = "ci"
+# sha256 = "<64 hex digits>"
+# can = ["upload"]             # upload, promote
+# channels = ["storm-rust"]    # default: all

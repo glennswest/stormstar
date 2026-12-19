@@ -3,6 +3,7 @@
 pub mod orgs;
 pub mod products;
 pub mod repos;
+pub mod channels;
 pub mod views;
 pub mod envs;
 pub mod hosts;
@@ -47,6 +48,18 @@ impl AppError {
     pub fn bad_request(msg: impl Into<String>) -> Self {
         Self { status: StatusCode::BAD_REQUEST, message: msg.into() }
     }
+    pub fn unauthorized(msg: impl Into<String>) -> Self {
+        Self { status: StatusCode::UNAUTHORIZED, message: msg.into() }
+    }
+    pub fn forbidden(msg: impl Into<String>) -> Self {
+        Self { status: StatusCode::FORBIDDEN, message: msg.into() }
+    }
+    pub fn conflict(msg: impl Into<String>) -> Self {
+        Self { status: StatusCode::CONFLICT, message: msg.into() }
+    }
+    pub fn too_large(msg: impl Into<String>) -> Self {
+        Self { status: StatusCode::PAYLOAD_TOO_LARGE, message: msg.into() }
+    }
     pub fn internal(msg: impl Into<String>) -> Self {
         Self { status: StatusCode::INTERNAL_SERVER_ERROR, message: msg.into() }
     }
@@ -71,15 +84,15 @@ impl From<anyhow::Error> for AppError {
 }
 
 #[derive(Serialize)]
-struct HealthResponse {
+pub struct HealthResponse {
     status: &'static str,
     version: &'static str,
 }
 
-async fn health() -> Json<HealthResponse> {
+pub async fn health() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok",
-        version: "0.5.0",
+        version: env!("CARGO_PKG_VERSION"),
     })
 }
 

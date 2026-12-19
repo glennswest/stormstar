@@ -1,0 +1,5 @@
+FROM registry.fedoraproject.org/fedora-minimal:44
+RUN microdnf install python3 dnf5 rpm openssl && microdnf clean all
+COPY test/out/stormstar /usr/local/bin/stormstar
+COPY test/out/rpms /rpms
+COPY test/test.py /test

@@ -1,4 +1,7 @@
-//! Database entity models — 13 native_db entities.
+//! Database entity models — 16 native_db entities.
+//!
+//! Rows are bincode: a field added to a model makes its old rows unreadable.
+//! Add a model instead.
 
 use native_db::*;
 use native_model::{native_model, Model};
@@ -587,6 +590,67 @@ impl SyncLog {
             total_size_bytes: 0,
             started_at: chrono::Utc::now().to_rfc3339(),
             finished_at: None,
+        }
+    }
+}
+
+// ── PackageProvenance ────────────────────────────────────────────────
+
+/// Where an uploaded package came from. Its id is the package's id.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[native_model(id = 15, version = 1)]
+#[native_db]
+pub struct PackageProvenance {
+    #[primary_key]
+    pub id: String,
+    #[secondary_key]
+    pub repo_id: String,
+    pub source_repo: String,
+    pub source_commit: String,
+    pub build_id: String,        // empty when the uploader named none
+    pub upload_sha256: String,   // the file as it was uploaded
+    pub upload_size: u64,
+    pub sha256: String,          // the file as signed and served
+    pub signing_key: String,     // fingerprint
+    pub uploaded_by: String,     // the token's name
+    pub uploaded_at: String,
+}
+
+// ── Promotion ────────────────────────────────────────────────────────
+
+/// A content view version entering an environment. Rows are only added: the
+/// one with the highest serial is what the environment serves.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[native_model(id = 16, version = 1)]
+#[native_db]
+pub struct Promotion {
+    #[primary_key]
+    pub id: String,              // "<cv_id>:<env_id>:<serial, ten digits>"
+    #[secondary_key]
+    pub cv_id: String,
+    pub env_id: String,
+    pub serial: u64,
+    pub version_id: String,
+    pub version: u32,
+    pub promoted_by: String,
+    pub promoted_at: String,
+}
+
+impl Promotion {
+    pub fn prefix(cv_id: &str, env_id: &str) -> String {
+        format!("{cv_id}:{env_id}:")
+    }
+
+    pub fn new(cv_id: &str, env_id: &str, serial: u64, version: &ContentViewVersion, by: &str) -> Self {
+        Self {
+            id: format!("{}{serial:010}", Self::prefix(cv_id, env_id)),
+            cv_id: cv_id.to_string(),
+            env_id: env_id.to_string(),
+            serial,
+            version_id: version.id.clone(),
+            version: version.version,
+            promoted_by: by.to_string(),
+            promoted_at: chrono::Utc::now().to_rfc3339(),
         }
     }
 }

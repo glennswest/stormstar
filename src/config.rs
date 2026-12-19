@@ -22,12 +22,81 @@ pub struct Config {
 
     #[serde(default = "default_download_concurrency")]
     pub download_concurrency: usize,
+
+    /// The URL hosts reach this server at, for the `.repo` files it hands out.
+    /// Without it, the request's own Host header is used.
+    #[serde(default)]
+    pub public_url: Option<String>,
+
+    /// Channels of our own packages.
+    #[serde(default)]
+    pub channels: Vec<ChannelConfig>,
+
+    /// Who may upload and promote.
+    #[serde(default)]
+    pub tokens: Vec<TokenConfig>,
+
+    /// Largest RPM an upload may be, in MiB.
+    #[serde(default = "default_max_upload_mib")]
+    pub max_upload_mib: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TlsConfig {
     pub cert: String,
     pub key: String,
+    /// Serve TLS here and plain HTTP on the top-level `listen`. Without it,
+    /// `listen` itself is TLS.
+    #[serde(default)]
+    pub listen: Option<String>,
+}
+
+/// A channel: one repository per architecture, promoted Library → Test → Prod.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelConfig {
+    pub name: String,
+    #[serde(default = "default_arches")]
+    pub arches: Vec<String>,
+    /// The channel's armored OpenPGP secret key. Default:
+    /// `<data_dir>/keys/<name>.asc`, made on the first start.
+    #[serde(default)]
+    pub signing_key_file: Option<String>,
+    /// Size of a key made here.
+    #[serde(default = "default_key_bits")]
+    pub key_bits: u32,
+}
+
+/// What a token may do.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Right {
+    Upload,
+    Promote,
+}
+
+/// An API token. Only its hash is configured; `stormstar token` makes both.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenConfig {
+    pub name: String,
+    pub sha256: String,
+    pub can: Vec<Right>,
+    /// Channels it is good for; empty means all.
+    #[serde(default)]
+    pub channels: Vec<String>,
+}
+
+fn default_arches() -> Vec<String> {
+    vec!["x86_64".to_string(), "aarch64".to_string()]
+}
+
+fn default_key_bits() -> u32 {
+    4096
+}
+
+fn default_max_upload_mib() -> u64 {
+    1024
 }
 
 fn default_listen() -> String {
@@ -51,6 +120,10 @@ impl Default for Config {
             organization: None,
             log_level: None,
             download_concurrency: default_download_concurrency(),
+            public_url: None,
+            channels: Vec::new(),
+            tokens: Vec::new(),
+            max_upload_mib: default_max_upload_mib(),
         }
     }
 }
@@ -73,6 +146,7 @@ impl Config {
             &format!("{}/repos", self.data_dir),
             &format!("{}/cv_versions", self.data_dir),
             &format!("{}/environments", self.data_dir),
+            &format!("{}/uploads", self.data_dir),
         ];
         for dir in dirs {
             std::fs::create_dir_all(dir)

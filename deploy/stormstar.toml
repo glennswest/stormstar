@@ -1,3 +1,17 @@
-# StormStar application config (inside container)
-listen = "0.0.0.0:80"
-data_dir = "/data/stormstar"
+# stormstar on forge. This is the `config` of the `stormstar` component in
+# stormcentral's registry, which writes it to /etc/stormstar/stormstar.toml in
+# the image. The data volume is /var/lib/stormstar.
+listen = "0.0.0.0:8585"
+data_dir = "/var/lib/stormstar"
+organization = "StormCOS"
+
+[[channels]]
+name = "storm-rust"
+arches = ["x86_64", "aarch64"]
+
+# Who may upload and promote: `stormstar token --name ci --can upload` prints a
+# token and its stanza. Only the hash belongs here.
+# [[tokens]]
+# name = "ci"
+# sha256 = "<64 hex digits>"
+# can = ["upload"]

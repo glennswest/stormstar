@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Builds what test/Containerfile copies: the static stormstar and the packages
+# the suites upload. Runs on the build box, in the checkout.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+target="$(uname -m)-unknown-linux-musl"
+rustup target list --installed | grep -qx "$target" || rustup target add "$target"
+if ! command -v musl-gcc >/dev/null; then
+  export "CC_${target//-/_}=gcc"
+fi
+cargo build --release --locked --target "$target" --bin stormstar --example mkrpm
+built="${CARGO_TARGET_DIR:-target}/$target/release"
+rm -rf test/out
+mkdir -p test/out/rpms
+cp "$built/stormstar" test/out/
+for version in 1.0.0 1.1.0; do
+  for arch in x86_64 aarch64; do
+    "$built/examples/mkrpm" storm-demo "$version" 1 "$arch" "test/out/rpms/storm-demo-$version-1.$arch.rpm"
+  done
+  # A second packager's headers, the one ktest-host is built with.
+  if command -v nfpm >/dev/null; then
+    out="test/out/rpms/storm-demo-host-$version-1.noarch.rpm"
+    VERSION=$version nfpm package --config test/nfpm.yaml --packager rpm --target "$out"
+  else
+    "$built/examples/mkrpm" storm-demo-host "$version" 1 noarch "test/out/rpms/storm-demo-host-$version-1.noarch.rpm"
+  fi
+done
+ls -l test/out test/out/rpms

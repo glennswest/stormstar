@@ -1,0 +1,11 @@
+name: storm-demo-host
+arch: noarch
+platform: linux
+version: ${VERSION}
+release: "1"
+maintainer: StormStar
+description: A StormStar test package for every architecture.
+license: MIT
+contents:
+  - src: test/nfpm.yaml
+    dst: /usr/share/storm-demo-host/version

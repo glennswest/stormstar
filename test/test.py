@@ -1,0 +1,416 @@
+#!/usr/bin/python3
+"""stormstar's test container: `/test short|medium|long`.
+
+Starts a stormstar of its own, uploads packages, promotes them, and installs
+them with dnf from the channel into an empty root for x86_64 and for aarch64.
+Prints one JSON object a test (stormcentral docs/test-standard.md).
+"""
+
+import hashlib
+import io
+import json
+import os
+import pathlib
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HERE = pathlib.Path(__file__).resolve().parent
+STORMSTAR = os.environ.get("STORMSTAR_BIN", "/usr/local/bin/stormstar")
+RPMS = pathlib.Path(os.environ.get("STORMSTAR_RPMS", "/rpms"))
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+ARCHES = ("x86_64", "aarch64")
+CHANNEL = "storm-rust"
+
+
+class Infrastructure(Exception):
+    """The test could not run: exit 2, never a pass or a fail."""
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def run(*argv, ok=True, **kw):
+    done = subprocess.run([str(a) for a in argv], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+    if ok and done.returncode != 0:
+        raise AssertionError(f"{' '.join(str(a) for a in argv)}: exit {done.returncode}\n{done.stdout[-3000:]}")
+    return done
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Server:
+    def __init__(self, work):
+        self.work = work
+        self.port, self.tls_port = free_port(), free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.process = None
+        self.tokens = {}
+        hashes = {}
+        for name, right in (("ci", "upload"), ("release", "promote")):
+            done = subprocess.run(
+                [STORMSTAR, "token", "--name", name, "--can", right], capture_output=True, text=True, check=True
+            )
+            path = work / f"{name}.token"
+            path.write_text(done.stdout)
+            self.tokens[name] = path
+            hashes[name] = (right, hashlib.sha256(done.stdout.strip().encode()).hexdigest())
+        self.ca = work / "tls.crt"
+        run(
+            "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+            "-days", "2", "-subj", "/CN=stormstar-test", "-addext", "subjectAltName=IP:127.0.0.1",
+            "-addext", "basicConstraints=critical,CA:FALSE",
+            "-keyout", work / "tls.key", "-out", self.ca,
+        )
+        config = [
+            f'listen = "127.0.0.1:{self.port}"',
+            f'data_dir = "{work}/data"',
+            "[tls]",
+            f'listen = "127.0.0.1:{self.tls_port}"',
+            f'cert = "{self.ca}"',
+            f'key = "{work}/tls.key"',
+            "[[channels]]",
+            f'name = "{CHANNEL}"',
+        ]
+        for name, (right, digest) in hashes.items():
+            config += ["[[tokens]]", f'name = "{name}"', f'sha256 = "{digest}"', f'can = ["{right}"]']
+        self.config = work / "stormstar.toml"
+        self.config.write_text("\n".join(config) + "\n")
+
+    def start(self):
+        self.log = open(self.work / "stormstar.log", "ab")
+        self.process = subprocess.Popen(
+            [STORMSTAR, "--config", str(self.config), "serve"], stdout=self.log, stderr=subprocess.STDOUT
+        )
+        # The first start makes a 4096-bit key.
+        for _ in range(900):
+            if self.process.poll() is not None:
+                raise AssertionError("stormstar exited: " + (self.work / "stormstar.log").read_text()[-2000:])
+            try:
+                self.get("/api/v1/health")
+                return
+            except (urllib.error.URLError, ConnectionError):
+                time.sleep(0.1)
+        raise AssertionError("stormstar did not answer in 90 s")
+
+    def stop(self):
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(20)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+                raise AssertionError("stormstar did not stop on SIGTERM in 20 s")
+        self.log.close()
+
+    def get(self, path):
+        with urllib.request.urlopen(self.url + path, timeout=60) as r:
+            return r.read()
+
+    def status(self, path, data=None, token=None):
+        request = urllib.request.Request(self.url + path, data=data)
+        if token:
+            request.add_header("Authorization", "Bearer " + self.tokens[token].read_text().strip())
+        try:
+            with urllib.request.urlopen(request, timeout=60) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def cli(self, *argv, token=None, ok=True, tls=True):
+        url = f"https://127.0.0.1:{self.tls_port}" if tls else self.url
+        command = [STORMSTAR, "channel", "--url", url, "--ca-file", self.ca]
+        if token:
+            command += ["--token-file", self.tokens[token]]
+        return run(*command, *argv, ok=ok)
+
+    def upload(self, *names):
+        files = [RPMS / n for n in names]
+        return self.cli(
+            "upload", CHANNEL, *files, "--source-repo", "glennswest/stormstar", "--source-commit", COMMIT,
+            token="ci",
+        )
+
+    def promote(self, to, *more):
+        return self.cli("promote", CHANNEL, "--to", to, *more, token="release")
+
+
+class Root:
+    """An empty installation root whose only repository is the channel."""
+
+    def __init__(self, server, arch, env="prod"):
+        self.arch = arch
+        self.path = pathlib.Path(tempfile.mkdtemp(prefix=f"root-{arch}-", dir=server.work))
+        repos = self.path / "etc/yum.repos.d"
+        repos.mkdir(parents=True)
+        (repos / f"{CHANNEL}.repo").write_bytes(server.get(f"/channels/{CHANNEL}/{env}.repo"))
+
+    def dnf(self, *argv, ok=True):
+        return run(
+            "dnf5", "-y", f"--installroot={self.path}", "--releasever=44", f"--forcearch={self.arch}",
+            f"--setopt=cachedir={self.path}/var/cache/libdnf5", "--setopt=install_weak_deps=False",
+            *argv, ok=ok,
+        )
+
+    def installed(self, name):
+        done = run("rpm", "--root", self.path, "-q", "--qf", "%{VERSION} %{ARCH} %{SIGPGP:pgpsig}%{RSAHEADER:pgpsig}", name, ok=False)
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    def version_file(self):
+        return (self.path / "usr/share/storm-demo/version").read_text().split()
+
+
+def fingerprint(server):
+    return json.loads(server.get(f"/api/v1/channels/{CHANNEL}"))["signing_key"]
+
+
+# ── short ───────────────────────────────────────────────────────────
+
+
+def test_upload_and_promote(s, state):
+    s.upload(*(f"storm-demo-1.0.0-1.{a}.rpm" for a in ARCHES), "storm-demo-host-1.0.0-1.noarch.rpm")
+    for arch in ARCHES:
+        check(s.status(f"/channels/{CHANNEL}/prod/{arch}/repodata/repomd.xml") == 404, "prod before promotion")
+    s.promote("test")
+    s.promote("prod")
+    for arch in ARCHES:
+        packages = json.loads(s.get(f"/api/v1/channels/{CHANNEL}/packages/prod/{arch}"))
+        check(sorted(p["name"] for p in packages) == ["storm-demo", "storm-demo-host"], packages)
+        check(all(p["source_commit"] == COMMIT for p in packages), packages)
+
+
+def dnf_install(arch):
+    def test(s, state):
+        root = state[arch] = Root(s, arch)
+        root.dnf("install", "storm-demo", "storm-demo-host")
+        check(root.version_file() == ["1.0.0", arch], root.version_file())
+        for name in ("storm-demo", "storm-demo-host"):
+            found = root.installed(name)
+            check(found and found.startswith("1.0.0 "), f"{name}: {found}")
+            check(fingerprint(s)[-16:] in found, f"{name} is not signed by the channel's key: {found}")
+
+    test.__name__ = f"dnf_install_{arch}"
+    return test
+
+
+# ── medium ──────────────────────────────────────────────────────────
+
+
+def dnf_upgrade(arch):
+    def test(s, state):
+        root = state[arch]
+        if "1.1.0" not in s.get(f"/api/v1/channels/{CHANNEL}/packages/library/{arch}").decode():
+            s.upload(*(f"storm-demo-1.1.0-1.{a}.rpm" for a in ARCHES), "storm-demo-host-1.1.0-1.noarch.rpm")
+        root.dnf("--refresh", "upgrade")
+        check(root.version_file()[0] == "1.0.0", "an upload reached prod without a promotion")
+        s.promote("test", "--arch", arch)
+        s.promote("prod", "--arch", arch)
+        root.dnf("--refresh", "upgrade")
+        check(root.version_file() == ["1.1.0", arch], root.version_file())
+
+    test.__name__ = f"dnf_upgrade_{arch}"
+    return test
+
+
+def test_back_out(s, state):
+    before = json.loads(s.get(f"/api/v1/channels/{CHANNEL}"))["arches"][0]
+    prod = next(e for e in before["environments"] if e["environment"] == "prod")
+    check(prod["version"] == 5, before)
+    # Version 1 is empty, 2 and 3 are the two 1.0.0 uploads, 4 and 5 the 1.1.0 ones.
+    s.promote("prod", "--arch", "x86_64", "--version", 3)
+    fresh = Root(s, "x86_64")
+    fresh.dnf("install", "storm-demo")
+    check(fresh.version_file() == ["1.0.0", "x86_64"], fresh.version_file())
+    s.promote("prod", "--arch", "x86_64")
+    again = Root(s, "x86_64")
+    again.dnf("install", "storm-demo")
+    check(again.version_file() == ["1.1.0", "x86_64"], again.version_file())
+
+
+def test_refusals(s, state):
+    rpm = (RPMS / "storm-demo-1.0.0-1.x86_64.rpm").read_bytes()
+    query = urllib.parse.urlencode(
+        {"sha256": hashlib.sha256(rpm).hexdigest(), "source_repo": "a/b", "source_commit": COMMIT.replace("0", "f")}
+    )
+    path = f"/api/v1/channels/{CHANNEL}/packages?{query}"
+    check(s.status(path, rpm) == 401, "an upload without a token")
+    check(s.status(path, rpm, "release") == 403, "an upload with a promotion token")
+    check(s.status(path, rpm + b"x", "ci") == 400, "an upload whose sha256 is wrong")
+    check(s.status(path, rpm, "ci") == 409, "the same package from another commit")
+    done = s.cli("promote", CHANNEL, "--to", "prod", token="ci", ok=False)
+    check(done.returncode != 0 and "403" in done.stdout, done.stdout)
+
+
+def tampered_mirror(s, mutate):
+    """The prod repository as a mirror would hold it, changed by `mutate`."""
+    tree = pathlib.Path(tempfile.mkdtemp(prefix="mirror-", dir=s.work))
+    with tarfile.open(fileobj=io.BytesIO(s.get(f"/api/v1/channels/{CHANNEL}/export/prod/x86_64"))) as tar:
+        tar.extractall(tree, filter="data")
+    repo = tree / CHANNEL / "x86_64"
+    mutate(repo)
+    root = Root(s, "x86_64")
+    (root.path / f"etc/yum.repos.d/{CHANNEL}.repo").write_text(
+        f"[mirror]\nname=mirror\nbaseurl=file://{repo}\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\n"
+        f"gpgkey=file://{repo}/RPM-GPG-KEY-{CHANNEL}\n"
+    )
+    return root
+
+
+def test_export_is_a_whole_repository(s, state):
+    root = tampered_mirror(s, lambda repo: None)
+    root.dnf("install", "storm-demo", "storm-demo-host")
+    check(root.installed("storm-demo") is not None, "not installed from the export")
+
+
+def test_changed_metadata_is_refused(s, state):
+    def mutate(repo):
+        path = repo / "repodata/repomd.xml"
+        path.write_text(path.read_text().replace("<revision>", "<revision>9"))
+
+    root = tampered_mirror(s, mutate)
+    done = root.dnf("install", "storm-demo", ok=False)
+    check(done.returncode != 0 and root.installed("storm-demo") is None, "installed from changed metadata")
+
+
+def test_changed_package_is_refused(s, state):
+    def mutate(repo):
+        for path in repo.glob("Packages/s/storm-demo-[0-9]*.rpm"):
+            data = bytearray(path.read_bytes())
+            data[-1] ^= 1
+            path.write_bytes(data)
+
+    root = tampered_mirror(s, mutate)
+    done = root.dnf("install", "storm-demo", ok=False)
+    check(done.returncode != 0 and root.installed("storm-demo") is None, "installed a changed package")
+
+
+def test_restart(s, state):
+    key, channel = fingerprint(s), s.get(f"/api/v1/channels/{CHANNEL}")
+    s.stop()
+    s.start()
+    check(fingerprint(s) == key, "the key changed over a restart")
+    check(s.get(f"/api/v1/channels/{CHANNEL}") == channel, "the channel changed over a restart")
+    root = Root(s, "x86_64")
+    root.dnf("install", "storm-demo")
+
+
+# ── long ────────────────────────────────────────────────────────────
+
+
+def test_waves(s, state):
+    """Installs on both architectures until the time is up: none slower by far
+    than the first, and no growth in the server's memory or open files."""
+
+    def residue():
+        proc = pathlib.Path(f"/proc/{s.process.pid}")
+        rss = next(int(l.split()[1]) for l in (proc / "status").read_text().splitlines() if l.startswith("VmRSS"))
+        return rss, len(list((proc / "fd").iterdir()))
+
+    end = time.monotonic() + int(os.environ.get("STORM_TIMEOUT", "28800")) * 0.9
+    waves = []
+    while time.monotonic() < end and len(waves) < int(os.environ.get("STORMSTAR_WAVES", "100000")):
+        start = time.monotonic()
+        for arch in ARCHES:
+            root = Root(s, arch)
+            root.dnf("install", "storm-demo", "storm-demo-host")
+            shutil.rmtree(root.path)
+            s.get(f"/api/v1/channels/{CHANNEL}/export/prod/{arch}")
+        waves.append((time.monotonic() - start, *residue()))
+        if len(waves) % 50 == 1:
+            print(json.dumps({"wave": len(waves), "secs": round(waves[-1][0], 2), "rss_kb": waves[-1][1], "fds": waves[-1][2]}), flush=True)
+    check(len(waves) >= 2, "no time for two waves")
+    # The second is the first with every cache warm.
+    warm, last = waves[1], waves[-1]
+    check(last[0] < warm[0] * 3 + 5, f"the last wave took {last[0]:.1f} s, the second {warm[0]:.1f} s")
+    check(last[1] < warm[1] * 2 + 65536, f"memory grew from {warm[1]} to {last[1]} kB")
+    check(last[2] <= warm[2] + 8, f"open files grew from {warm[2]} to {last[2]}")
+
+
+SHORT = [test_upload_and_promote, *(dnf_install(a) for a in ARCHES)]
+MEDIUM = SHORT + [
+    *(dnf_upgrade(a) for a in ARCHES),
+    test_back_out,
+    test_refusals,
+    test_export_is_a_whole_repository,
+    test_changed_metadata_is_refused,
+    test_changed_package_is_refused,
+    test_restart,
+]
+SUITES = {"short": SHORT, "medium": MEDIUM, "long": SHORT + [test_waves]}
+
+
+def main():
+    suite = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("STORM_SUITE", "short")
+    if suite not in SUITES:
+        print(f"usage: {sys.argv[0]} short|medium|long", file=sys.stderr)
+        return 2
+    count = {"pass": 0, "fail": 0, "skip": 0}
+
+    def report(name, status, start, detail=""):
+        count[status] += 1
+        ms = int((time.monotonic() - start) * 1000)
+        print(json.dumps({"test": name, "status": status, "ms": ms, "detail": str(detail)[:3000]}), flush=True)
+
+    work = pathlib.Path(tempfile.mkdtemp(prefix="stormstar-test-"))
+    server = None
+    try:
+        for tool in ("dnf5", "rpm", "openssl"):
+            if not shutil.which(tool):
+                raise Infrastructure(f"{tool} is missing")
+        if not any(RPMS.glob("*.rpm")):
+            raise Infrastructure(f"no packages in {RPMS}")
+        start = time.monotonic()
+        try:
+            server = Server(work)
+            server.start()
+            report("start", "pass", start)
+        except Exception as e:
+            report("start", "fail", start, e)
+            return 1
+        state = {}
+        for test in SUITES[suite]:
+            name = test.__name__.removeprefix("test_").replace("_", "-")
+            start = time.monotonic()
+            try:
+                test(server, state)
+                report(name, "pass", start)
+            except Exception as e:
+                report(name, "fail", start, f"{type(e).__name__}: {e}")
+        start = time.monotonic()
+        try:
+            server.stop()
+            report("stop", "pass", start)
+        except Exception as e:
+            report("stop", "fail", start, e)
+        return 1 if count["fail"] else 0
+    except Infrastructure as e:
+        print(json.dumps({"error": str(e)}), flush=True)
+        return 2
+    finally:
+        results = os.environ.get("STORM_RESULTS")
+        if server:
+            if server.process and server.process.poll() is None:
+                server.process.kill()
+            log = work / "stormstar.log"
+            if results and log.exists() and os.path.isdir(results):
+                shutil.copy(log, results)
+        shutil.rmtree(work, ignore_errors=True)
+        print(json.dumps({"summary": count}), flush=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
