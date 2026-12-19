@@ -61,7 +61,9 @@ struct DebPoolPath {
 }
 
 fn file(state: &ContentState, p: &BasePath, relative: &str) -> Result<PathBuf, (StatusCode, String)> {
-    ordinary::resolve(&state.db, &state.config.data_dir, &p.org, &p.env, &p.cv, &p.product, &p.repo, relative)
+    ordinary::resolve(&state.db, &state.config.data_dir, ordinary::RepoLocation {
+        org: &p.org, env: &p.env, cv: &p.cv, product: &p.product, repo: &p.repo,
+    }, relative)
         .map_err(|_| (StatusCode::NOT_FOUND, "published file not found".into()))
 }
 

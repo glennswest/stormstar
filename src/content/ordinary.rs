@@ -104,22 +104,30 @@ fn safe_relative(path: &str) -> Result<PathBuf> {
     }
 }
 
+pub struct RepoLocation<'a> {
+    pub org: &'a str,
+    pub env: &'a str,
+    pub cv: &'a str,
+    pub product: &'a str,
+    pub repo: &'a str,
+}
+
 /// Resolve exactly the version promoted to the named environment and view.
-pub fn resolve(db: &Database<'static>, data_dir: &str, org: &str, env: &str, cv: &str, product: &str, repo: &str, file: &str) -> Result<PathBuf> {
+pub fn resolve(db: &Database<'static>, data_dir: &str, location: RepoLocation<'_>, file: &str) -> Result<PathBuf> {
     let r = db.r_transaction()?;
     let orgs: Vec<Organization> = r.scan().primary()?.all()?.collect::<Result<_, _>>()?;
-    let organization = orgs.iter().find(|o| o.label == org).context("organization not found")?;
+    let organization = orgs.iter().find(|o| o.label == location.org).context("organization not found")?;
     let cvs: Vec<ContentView> = r.scan().primary()?.all()?.collect::<Result<_, _>>()?;
-    let view = cvs.iter().find(|v| v.org_id == organization.id && v.label == cv).context("content view not found")?;
+    let view = cvs.iter().find(|v| v.org_id == organization.id && v.label == location.cv).context("content view not found")?;
     let envs: Vec<LifecycleEnvironment> = r.scan().primary()?.all()?.collect::<Result<_, _>>()?;
-    let environment = envs.iter().find(|e| e.org_id == organization.id && e.label == env).context("environment not found")?;
+    let environment = envs.iter().find(|e| e.org_id == organization.id && e.label == location.env).context("environment not found")?;
     let version_id = environment.cv_version_id.as_ref().context("environment has no published version")?;
     let version: ContentViewVersion = r.get().primary(version_id.clone())?.context("version not found")?;
     if version.cv_id != view.id { bail!("content view is not promoted to this environment"); }
     let products: Vec<Product> = r.scan().primary()?.all()?.collect::<Result<_, _>>()?;
-    let product = products.iter().find(|p| p.org_id == organization.id && p.label == product).context("product not found")?;
+    let product = products.iter().find(|p| p.org_id == organization.id && p.label == location.product).context("product not found")?;
     let repos: Vec<Repository> = r.scan().primary()?.all()?.collect::<Result<_, _>>()?;
-    let repository = repos.iter().find(|x| x.product_id == product.id && x.label == repo && version.repo_ids.contains(&x.id) && !x.url.is_empty()).context("repository not in published view")?;
+    let repository = repos.iter().find(|x| x.product_id == product.id && x.label == location.repo && version.repo_ids.contains(&x.id) && !x.url.is_empty()).context("repository not in published view")?;
     let path = version_dir(data_dir, &version.id).join(&repository.id).join(safe_relative(file)?);
     if !path.is_file() { bail!("published file not found"); }
     Ok(path)
