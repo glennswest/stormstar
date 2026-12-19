@@ -9,11 +9,12 @@ Lightweight RPM and APT content management for edge deployments. Single static R
 - **APT (Deb) repository sync** from upstream mirrors (Release, Packages.gz per component/arch)
 - Standalone errata sync — re-fetch errata across all synced RPM repos independently
 - Content views with include/exclude filters (name, arch, version glob matching) — works for both RPM and deb
-- Lifecycle environments (Library → Dev → Test → Prod) with promotion chain
+- Lifecycle environments (Library → Dev → Test → Prod) with immutable, versioned RPM and APT content view snapshots. Publishing advances Library; each later environment changes only on promotion
 - Host registration with activation keys (usage limits, auto-key generation)
 - Errata tracking (security, bugfix, enhancement) with CVE mapping (RPM repos)
 - **Yum-compatible HTTP repo serving** (Pulp-compatible URL layout at `/pulp/repos/`)
 - **APT-compatible HTTP repo serving** (dists/pool layout at `/pulp/deb/`)
+- Repository metadata API responses omit stored upstream credentials; sync continues to use them
 - Web UI with HTMX interactivity (Dracula dark theme, content type selection, type badges)
 - CLI management (channel, token, repo, cv, env, host, key, errata commands) with deb-specific flags
 - Embedded database (native_db/redb — zero external dependencies)

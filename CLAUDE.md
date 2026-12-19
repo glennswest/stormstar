@@ -6,14 +6,14 @@ Cloudflare store (stormchannel) mirrors what is promoted here, and nothing is
 published there from anywhere else.
 
 ## Version
-Current: **0.6.0**. The one location is `Cargo.toml` (the binary and the health
+Current: **0.6.1**. The one location is `Cargo.toml` (the binary and the health
 route read `CARGO_PKG_VERSION`), plus `Cargo.lock` and this line.
 
 ## Layout
 - `src/content/channel.rs`, `apt_channel.rs`: the RPM and APT channels: upload, sign, publish, promote, export.
 - `src/content/snapshot.rs`, `rpmmd.rs`: an immutable, signed repository on disk per published version.
 - `src/content/signing.rs`: the channel's OpenPGP key. `src/auth.rs`: API tokens and the guard on channel-managed objects.
-- `src/content/{repo,download,deb,errata}.rs`: upstream sync. `src/content/serve.rs`: HTTP repositories.
+- `src/content/{repo,download,deb,errata}.rs`: upstream sync. `src/content/ordinary.rs`: ordinary view snapshots. `src/content/serve.rs`: HTTP repositories.
 - `docs/channels.md`: operation. `docs/export-format.md`: the hand-off to stormchannel.
 - `test/`: the dnf and apt test containers (stormcentral `docs/test-standard.md`).
 
@@ -27,6 +27,11 @@ Database models are encoded with bincode: a field added to an existing model mak
 old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 
 ## Work plan
+### Batch #14, #15
+- [x] #14: publish immutable ordinary RPM/APT snapshots, move Library pointer, serve the requested environment's promoted version
+- [x] #15: redact upstream credentials from repository API responses, retaining them for sync
+- [ ] One batch build and test round, then request the component image
+
 ### Batch #10, #9, #11, #13
 - [x] #10: remove retired packaging, add service config, probes, two-architecture build and test containers
 - [x] #9: RPM and deb uploads, signing, promotion and exports for both architectures

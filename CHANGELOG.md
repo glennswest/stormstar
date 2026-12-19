@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+## [v0.6.1] — 2026-12-18
+
+### Fixed
+- Ordinary content views publish checked, immutable RPM and APT repository files; Library advances at publish, and other lifecycle environments serve only their promoted version (#14).
+- Repository metadata responses omit stored username, password and client certificate/key paths, and strip URL credentials and query parameters (#15).
+
 ## [v0.6.0] — 2026-12-18
 
 ### Added
