@@ -8,4 +8,4 @@ description: A StormStar APT channel test package.
 license: MIT
 contents:
   - src: test/apt-nfpm.yaml
-    dst: /usr/share/${PACKAGE}/version
+    dst: /usr/share/storm-demo-PACKAGE_PATH/version

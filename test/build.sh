@@ -29,8 +29,10 @@ done
 command -v nfpm >/dev/null || { echo 'nfpm is required for the APT channel test packages'; exit 1; }
 for version in 1.0.0 1.1.0; do
   for arch in amd64 arm64; do
+    config="test/out/nfpm-$arch.yaml"
+    sed "s/PACKAGE_PATH/$arch/g" test/apt-nfpm.yaml > "$config"
     PACKAGE="storm-demo-$arch" ARCH="$arch" VERSION="$version" nfpm package \
-      --config test/apt-nfpm.yaml --packager deb \
+      --config "$config" --packager deb \
       --target "test/out/debs/storm-demo-$arch-$version.deb"
   done
 done
