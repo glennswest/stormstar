@@ -29,7 +29,8 @@ upload → Library → Test → Prod → export → stormchannel (the public ups
 | `stormkernel` | the kernel and its signed modules | x86_64 | `dev` → `stable` |
 | `stormdesk` | the desktop and its apps | x86_64 | `dev` → `stable` |
 | `sqlair` | SQLAir's library, CLI and tools | x86_64 | `dev` → `stable` |
-| `lite` | StormCOS Lite's userspace: SSH, cloud-init, hwutils, stormdnf | x86_64 | `dev` → `stable` |
+| `baseos` | StormCOS Lite's core: init, shell and core userland, stormdnf, SSH | x86_64 | `dev` → `stable` |
+| `appstream` | what is layered on it: admin tools, hwutils, cloud-init | x86_64 | `dev` → `stable` |
 
 They are configured in [deploy/stormstar.toml](../deploy/stormstar.toml), which
 the image and the forge1 pod both use. A channel's **streams** are its
@@ -143,23 +144,23 @@ curl --fail-with-body -H @auth-header --data-binary @ktest-host.rpm \
 ## Package groups
 
 A channel's repositories carry its groups, as Fedora's comps, so `dnf install
-@lite-core` and `--installroot` with a group work from the channel alone:
+@core` and `--installroot` with a group work from the channel alone:
 
 ```bash
-stormstar channel groups lite comps.xml \
+stormstar channel groups baseos comps.xml \
   --source-repo glennswest/stormcos-lite --source-commit "$(git rev-parse HEAD)"
 ```
 
 ```xml
 <comps>
   <group>
-    <id>lite-core</id>
-    <name>Lite core</name>
+    <id>core</id>
+    <name>Core</name>
     <description>Boots to a shell</description>
     <default>true</default>
     <uservisible>true</uservisible>
     <packagelist>
-      <packagereq type="mandatory">lite-init</packagereq>
+      <packagereq type="mandatory">stormshell</packagereq>
     </packagelist>
   </group>
 </comps>
@@ -170,8 +171,8 @@ stormstar channel groups lite comps.xml \
   every version after it, and reaches `stable` with a promotion, together with
   the packages of that version. Upload the packages first, then the groups.
 - It needs the right `groups`, apart from `upload`: several projects fill
-  `lite`, one of them says what its groups are.
-- It is served byte for byte, under the signed `repomd.xml`. A file that is not
+  `baseos` and `appstream`, one (stormcos-lite) says what their groups are.
+- Environments (`@minimal-environment`) work too. It is served byte for byte, under the signed `repomd.xml`. A file that is not
   comps, or has a group without an id, an id twice or an unknown `packagereq`
   type, is refused with 400.
 - A group may name a package of another repository (Fedora's glibc). The answer
@@ -189,7 +190,7 @@ are both checked against the channel's key. dnf shows the key's fingerprint the
 first time: compare it with `signing_key` in `stormstar channel list`.
 `test.repo` and `library.repo` follow the earlier environments.
 
-For `stormkernel`, `stormdesk`, `sqlair` and `lite` the files are `dev.repo` (the
+For `stormkernel`, `stormdesk`, `sqlair`, `baseos` and `appstream` the files are `dev.repo` (the
 repository id `stormkernel-dev`) and `stable.repo` (`stormkernel`):
 
 ```bash
@@ -226,8 +227,9 @@ The other channels are beside it, e.g.
 
 `deploy/forge1.py` takes an upload token for each project that publishes
 (`--upload-token stormkernel=FILE`, and the same for `stormdesk`, `sqlair` and
-`stormcentral-build`, which is `storm-rust`'s; for `lite`: `stormcos-lite`,
-`stormshell-admin`, `tinycloudinit`, `hwutils` and `stormdnf`) and one promotion
+`stormcentral-build`, which is `storm-rust`'s; for `baseos` and
+`appstream`: `stormcos-lite`, `stormshell`, `stormshell-admin`, `stormdnf`,
+`tinycloudinit` and `hwutils`) and one promotion
 token, `stormstar-release`, for every channel. `stormkernel`'s and
 `stormcos-lite`'s may also set their channel's groups. A project can be added
 later: run it again with all the tokens. It writes only their hashes.

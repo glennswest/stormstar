@@ -21,15 +21,15 @@ class ServerConfig(unittest.TestCase):
         self.assertEqual(config['data_dir'], '/var/lib/stormstar')
         self.assertEqual(config['tls']['cert'], '/etc/stormstar/tls/tls.crt')
         channels = {c['name'] for c in config['channels']}
-        self.assertEqual(channels, {'storm-rust', 'stormkernel', 'stormdesk', 'sqlair', 'lite'})
+        self.assertEqual(channels, {'storm-rust', 'stormkernel', 'stormdesk', 'sqlair', 'baseos', 'appstream'})
         *uploaders, release = config['tokens']
         self.assertEqual({c for t in uploaders for c in t['channels']}, channels)
         for token in uploaders:
-            self.assertEqual((token['can'][0], len(token['channels'])), ('upload', 1))
+            self.assertEqual(token['can'][0], 'upload')
             self.assertTrue(token['source_repos'] or token['name'] == 'stormcentral-build')
             self.assertEqual(token['sha256'], hashlib.sha256(uploads[token['name']].encode()).hexdigest())
         groups = [c for t in uploaders if 'groups' in t['can'] for c in t['channels']]
-        self.assertEqual(sorted(groups), ['lite', 'stormkernel'])
+        self.assertEqual(sorted(groups), ['appstream', 'baseos', 'stormkernel'])
         self.assertEqual((release['can'], set(release['channels'])), (['promote'], channels))
 
     def test_a_shared_or_empty_token_is_refused(self):

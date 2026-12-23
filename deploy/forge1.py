@@ -21,21 +21,22 @@ import urllib.request
 
 URL = 'https://192.168.31.203:8585'
 SHIPPED = pathlib.Path(__file__).resolve().parent / 'stormstar.toml'
-# Who uploads: the channel, and the source repositories its packages may name.
+# Who uploads: the channels, and the source repositories its packages may name.
 # The kernel's build packages the modules of its sibling repositories. Several
-# projects fill `lite`, each with a token of its own.
+# projects fill `baseos` and `appstream`, each with a token of its own.
 UPLOADERS = {
-    'stormcentral-build': ('storm-rust', []),
-    'stormkernel': ('stormkernel', ['glennswest/stormkernel*']),
-    'stormdesk': ('stormdesk', ['glennswest/stormdesk*']),
-    'sqlair': ('sqlair', ['glennswest/sqlair']),
-    'stormcos-lite': ('lite', ['glennswest/stormcos-lite']),
-    'stormshell-admin': ('lite', ['glennswest/stormshell-admin']),
-    'tinycloudinit': ('lite', ['glennswest/tinycloudinit']),
-    'hwutils': ('lite', ['glennswest/hwutils']),
-    'stormdnf': ('lite', ['glennswest/stormdnf']),
+    'stormcentral-build': (['storm-rust'], []),
+    'stormkernel': (['stormkernel'], ['glennswest/stormkernel*']),
+    'stormdesk': (['stormdesk'], ['glennswest/stormdesk*']),
+    'sqlair': (['sqlair'], ['glennswest/sqlair']),
+    'stormcos-lite': (['baseos', 'appstream'], ['glennswest/stormcos-lite']),
+    'stormshell': (['baseos'], ['glennswest/stormshell']),
+    'stormdnf': (['baseos'], ['glennswest/stormdnf']),
+    'stormshell-admin': (['baseos', 'appstream'], ['glennswest/stormshell-admin']),
+    'tinycloudinit': (['appstream'], ['glennswest/tinycloudinit']),
+    'hwutils': (['appstream'], ['glennswest/hwutils']),
 }
-# Who also says what the package groups of its channel are: one a channel.
+# Who also says what the package groups of its channels are: one a channel.
 GROUPS = {'stormkernel', 'stormcos-lite'}
 
 
@@ -61,9 +62,9 @@ def server_config(uploads, promote):
         ])
 
     for name, value in uploads.items():
-        channel, repos = UPLOADERS[name]
-        token(name, value, ['upload', 'groups'] if name in GROUPS else ['upload'], [channel], repos)
-    channels = list(dict.fromkeys(channel for channel, _ in UPLOADERS.values()))
+        channels, repos = UPLOADERS[name]
+        token(name, value, ['upload', 'groups'] if name in GROUPS else ['upload'], channels, repos)
+    channels = list(dict.fromkeys(channel for listed, _ in UPLOADERS.values() for channel in listed))
     token('stormstar-release', promote, ['promote'], channels, [])
     return '\n'.join(out) + '\n'
 
@@ -173,7 +174,7 @@ def main():
                 'readinessProbe': {'httpGet': {'path': '/healthz', 'port': 8585, 'scheme': 'HTTPS'}, 'periodSeconds': 10},
                 'livenessProbe': {'httpGet': {'path': '/healthz', 'port': 8585, 'scheme': 'HTTPS'},
                                   # The first start makes a 4096-bit key for every channel.
-                                  'initialDelaySeconds': 240, 'periodSeconds': 30},
+                                  'initialDelaySeconds': 300, 'periodSeconds': 30},
                 'volumeMounts': [
                     {'name': 'config', 'mountPath': '/etc/stormstar/stormstar.toml', 'subPath': 'stormstar.toml', 'readOnly': True},
                     {'name': 'tls', 'mountPath': '/etc/stormstar/tls', 'readOnly': True},

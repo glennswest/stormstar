@@ -31,9 +31,16 @@ arches = ["x86_64"]
 streams = ["dev", "stable"]
 keep_builds = 10
 
-# StormCOS Lite's userspace; with stormkernel, what its images are composed from.
+# What StormCOS Lite's images are composed from, divided as RHEL's repositories
+# (stormcos-lite#40): the core OS, and everything layered on it.
 [[channels]]
-name = "lite"
+name = "baseos"
+arches = ["x86_64"]
+streams = ["dev", "stable"]
+keep_builds = 10
+
+[[channels]]
+name = "appstream"
 arches = ["x86_64"]
 streams = ["dev", "stable"]
 keep_builds = 10

@@ -129,7 +129,7 @@ stormstar channel promote storm-rust --to test
 stormstar channel export storm-rust prod x86_64 --out storm-rust.tar
 ```
 
-The channels are `storm-rust`, and for development `lite`, `stormkernel`, `stormdesk`
+The channels are `storm-rust`, and for development `baseos`, `appstream`, `stormkernel`, `stormdesk`
 and `sqlair`. On forge1, once the pod is applied, a host's repository file is
 `https://192.168.31.203:8585/channels/<channel>/<stream>.repo` and the
 channel's key `https://192.168.31.203:8585/channels/<channel>/RPM-GPG-KEY-<channel>`.
