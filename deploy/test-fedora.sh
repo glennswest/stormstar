@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 # The mirror of deploy/stormstar.toml against Fedora itself:
 # `sc-build --wait deploy/test-fedora.sh`. It fetches the base set, then
-# installs from it with dnf where there is no network at all.
+# installs from it with dnf, and with stormdnf as StormCOS Lite's images are
+# composed, where there is no network at all.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+STORMDNF=b19a9fd701939457678ba953be2384a39f08fb98
 if [ "${1:-}" != inside ]; then
   test/build.sh >/dev/null
+  rm -rf tmp/stormdnf
+  git clone --quiet https://github.com/glennswest/stormdnf.git tmp/stormdnf
+  git -C tmp/stormdnf checkout --quiet --detach "$STORMDNF"
+  (cd tmp/stormdnf && CARGO_TARGET_DIR="$PWD/target" deploy/build-static.sh "$PWD/out")
   if [ "$(id -u)" = 0 ]; then exec unshare --mount "$0" inside; fi
   exec unshare --map-root-user --map-auto --mount "$0" inside
 fi
@@ -77,6 +83,25 @@ install base @core @standard
 install compat $(python3 -c 'import tomllib,os; print(*tomllib.load(open(os.environ["work"]+"/stormstar.toml","rb"))["mirrors"][0]["packages"])')
 if install never gimp; then echo "gimp was never fetched"; exit 1; fi
 echo "gimp, never asked for, does not install: right"
+
+echo "== stormdnf, no network"
+config="$work/images/channels"
+mkdir -p "$config/etc/yum.repos.d" "$config/etc/pki/rpm-gpg"
+key=etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-43
+curl -sf "$url/mirrors/fedora-43/RPM-GPG-KEY-fedora-43" -o "$config/$key"
+curl -sf "$url/mirrors/fedora-43.repo" | sed "s#^gpgkey=.*#gpgkey=file:///$key#" >"$config/etc/yum.repos.d/fedora.repo"
+cat >"$work/images/demo.toml" <<'B'
+name = "demo"
+config = "channels"
+repositories = ["fedora", "updates"]
+packages = ["htop"]
+releasever = "43"
+arch = "x86_64"
+B
+tmp/stormdnf/out/stormdnf lock "$work/images/demo.toml"
+mkdir "$work/composed"
+tmp/stormdnf/out/stormdnf --installroot "$work/composed" compose "$work/images/demo.toml"
+chroot "$work/composed" /usr/bin/htop --version
 SH
 unshare --net bash "$work/offline"
 echo "== passed"
