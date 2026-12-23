@@ -32,6 +32,10 @@ pub struct Config {
     #[serde(default)]
     pub channels: Vec<ChannelConfig>,
 
+    /// Mirrors of a distribution's repositories.
+    #[serde(default)]
+    pub mirrors: Vec<MirrorConfig>,
+
     /// Who may upload and promote.
     #[serde(default)]
     pub tokens: Vec<TokenConfig>,
@@ -76,6 +80,41 @@ pub struct ChannelConfig {
     pub key_bits: u32,
 }
 
+/// A mirror of a distribution: its repositories' metadata whole, a base set of
+/// packages kept complete, and any other package from the first time it is
+/// asked for.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorConfig {
+    pub name: String,
+    #[serde(default = "default_arches")]
+    pub arches: Vec<String>,
+    /// The armored OpenPGP public key every package must be signed with.
+    pub gpg_key: String,
+    /// Groups and environments of the base set.
+    #[serde(default)]
+    pub groups: Vec<String>,
+    /// Packages of the base set, by name.
+    #[serde(default)]
+    pub packages: Vec<String>,
+    /// How often upstream is asked for changes.
+    #[serde(default = "default_sync_hours")]
+    pub sync_hours: u32,
+    /// Fetch nothing beyond the base once this much is held. Default: no limit.
+    #[serde(default)]
+    pub max_gib: Option<u64>,
+    /// The release first, then its updates.
+    pub repos: Vec<MirrorRepo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorRepo {
+    pub name: String,
+    /// Where its `repodata` is; `$basearch` stands for the architecture.
+    pub url: String,
+}
+
 /// What a token may do.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -110,6 +149,10 @@ fn default_arches() -> Vec<String> {
     vec!["x86_64".to_string(), "aarch64".to_string()]
 }
 
+fn default_sync_hours() -> u32 {
+    6
+}
+
 fn default_key_bits() -> u32 {
     4096
 }
@@ -141,6 +184,7 @@ impl Default for Config {
             download_concurrency: default_download_concurrency(),
             public_url: None,
             channels: Vec::new(),
+            mirrors: Vec::new(),
             tokens: Vec::new(),
             max_upload_mib: default_max_upload_mib(),
         }

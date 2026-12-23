@@ -338,7 +338,7 @@ async fn channel_file(
     Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response())
 }
 
-fn base_url(config: &Config, headers: &HeaderMap) -> Result<String, AppError> {
+pub(super) fn base_url(config: &Config, headers: &HeaderMap) -> Result<String, AppError> {
     if let Some(url) = &config.public_url {
         return Ok(url.trim_end_matches('/').to_string());
     }

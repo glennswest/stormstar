@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [v0.10.0] — 2026-12-23
+
+### Added
+- **Mirrors of a distribution (#22)**: all of its metadata as upstream made it (zstd, gzip or plain), a base set of groups and packages kept complete with everything it may need, and any other package fetched when it is first asked for, then kept. Each package is checked against the metadata's checksum and the distribution's OpenPGP key. `/mirrors/<name>.repo`, `/api/v1/mirrors` ([docs/mirrors.md](docs/mirrors.md))
+- `deploy/stormstar.toml` mirrors Fedora 43 x86_64, release and updates: `@core`, `@standard` and StormCOS Lite's compatibility base
+- `deploy/test-fedora.sh`: that mirror against Fedora itself, then installs without a network
+
 ## [v0.9.0] — 2026-12-23
 
 ### Added

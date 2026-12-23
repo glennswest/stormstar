@@ -42,3 +42,16 @@ log_level = "info"
 # can = ["upload"]             # upload, promote, groups
 # channels = ["storm-rust"]    # default: all
 # source_repos = ["owner/name", "owner/prefix*"]   # what its uploads may name; default: any
+
+# A mirror of a distribution (docs/mirrors.md)
+# [[mirrors]]
+# name = "fedora-43"
+# arches = ["x86_64"]
+# groups = ["core", "standard"]     # the base set: groups, environments
+# packages = ["strace"]             # and packages; all they may need comes with them
+# sync_hours = 6
+# max_gib = 40                      # fetch nothing beyond the base above this; default: no limit
+# gpg_key = """..."""               # the armored public key every package is signed with
+# [[mirrors.repos]]                 # the release first, then its updates
+# name = "fedora"
+# url = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Everything/$basearch/os/"

@@ -7,7 +7,9 @@ The development channels (dev and stable, x86_64) are each installed from too.
 Prints one JSON object a test (stormcentral docs/test-standard.md).
 """
 
+import functools
 import hashlib
+import http.server
 import io
 import json
 import os
@@ -18,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -55,7 +58,7 @@ def free_port():
 
 
 class Server:
-    def __init__(self, work):
+    def __init__(self, work, extra=()):
         self.work = work
         self.port, self.tls_port = free_port(), free_port()
         self.url = f"http://127.0.0.1:{self.port}"
@@ -94,6 +97,7 @@ class Server:
             ]
         for name, (right, digest) in hashes.items():
             config += ["[[tokens]]", f'name = "{name}"', f'sha256 = "{digest}"', f"can = {json.dumps(right.split(','))}"]
+        config += extra
         self.config = work / "stormstar.toml"
         self.config.write_text("\n".join(config) + "\n")
 
@@ -159,12 +163,12 @@ class Server:
 class Root:
     """An empty installation root whose only repository is the channel."""
 
-    def __init__(self, server, arch, env="prod", channel=CHANNEL):
+    def __init__(self, server, arch, env="prod", channel=CHANNEL, repo=None):
         self.arch = arch
         self.path = pathlib.Path(tempfile.mkdtemp(prefix=f"root-{arch}-", dir=server.work))
         repos = self.path / "etc/yum.repos.d"
         repos.mkdir(parents=True)
-        (repos / f"{channel}.repo").write_bytes(server.get(f"/channels/{channel}/{env}.repo"))
+        (repos / f"{channel}.repo").write_bytes(server.get(repo or f"/channels/{channel}/{env}.repo"))
 
     def dnf(self, *argv, ok=True):
         return run(
@@ -347,6 +351,62 @@ def test_export_is_a_whole_repository(s, state):
     check(root.installed("storm-demo") is not None, "not installed from the export")
 
 
+def test_mirror(s, state):
+    """A second stormstar mirrors what the first exported, as if it were a
+    distribution: its base installs without the upstream, another package once
+    it was asked for."""
+    tree = pathlib.Path(tempfile.mkdtemp(prefix="upstream-", dir=s.work))
+    with tarfile.open(fileobj=io.BytesIO(s.get(f"/api/v1/channels/{CHANNEL}/export/prod/x86_64"))) as tar:
+        tar.extractall(tree, filter="data")
+    key = (tree / CHANNEL / "x86_64" / f"RPM-GPG-KEY-{CHANNEL}").read_text()
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+    upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=tree))
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    work = s.work / "mirror"
+    work.mkdir()
+    mirror = Server(work, [
+        "[[mirrors]]", 'name = "demo"', 'arches = ["x86_64"]', 'packages = ["storm-demo"]',
+        f"gpg_key = {json.dumps(key)}",
+        "[[mirrors.repos]]", 'name = "demo"',
+        f'url = "http://127.0.0.1:{upstream.server_address[1]}/{CHANNEL}/$basearch/"',
+    ])
+    try:
+        mirror.start()
+        for _ in range(300):
+            now = json.loads(mirror.get("/api/v1/mirrors"))[0]["arches"][0]
+            if now["synced_at"]:
+                break
+            check(not now["error"], now)
+            time.sleep(0.1)
+        check(now["synced_at"] and now["base"]["packages"] == 1, now)
+
+        def root():
+            return Root(mirror, "x86_64", channel="demo", repo="/mirrors/demo.repo")
+
+        upstream.shutdown()
+        upstream.server_close()
+        offline = root()
+        offline.dnf("install", "storm-demo")
+        found = offline.installed("storm-demo")
+        check(found and fingerprint(s)[-16:] in found, f"not the distribution's own signature: {found}")
+        check(offline.dnf("install", "storm-demo-host", ok=False).returncode != 0, "installed what is not here")
+
+        again = http.server.ThreadingHTTPServer(upstream.server_address, functools.partial(Quiet, directory=tree))
+        threading.Thread(target=again.serve_forever, daemon=True).start()
+        root().dnf("install", "storm-demo-host")
+        again.shutdown()
+        again.server_close()
+        last = root()
+        last.dnf("install", "storm-demo", "storm-demo-host")
+        check(last.installed("storm-demo-host"), "a package asked for once is not here")
+    finally:
+        mirror.stop()
+
+
 def test_changed_metadata_is_refused(s, state):
     def mutate(repo):
         path = repo / "repodata/repomd.xml"
@@ -418,6 +478,7 @@ MEDIUM = SHORT + [
     test_back_out,
     test_refusals,
     test_export_is_a_whole_repository,
+    test_mirror,
     test_changed_metadata_is_refused,
     test_changed_package_is_refused,
     test_restart,

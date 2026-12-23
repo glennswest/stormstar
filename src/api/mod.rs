@@ -7,6 +7,7 @@ pub mod channels;
 pub mod views;
 pub mod envs;
 pub mod hosts;
+pub mod mirrors;
 pub mod errata;
 pub mod keys;
 pub mod plans;

@@ -593,6 +593,7 @@ fn the_shipped_configuration_opens_its_channels() {
         let c = config.channels.iter().find(|c| c.name == name).unwrap();
         assert_eq!((c.arches.clone(), c.streams.clone()), (vec!["x86_64".to_string()], vec!["dev".to_string(), "stable".to_string()]));
     }
+    assert_eq!(config.mirrors[0].repos.len(), 2);
     let _app = stormstar::server::app(config).unwrap();
 }
 

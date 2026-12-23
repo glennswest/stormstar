@@ -45,6 +45,71 @@ arches = ["x86_64"]
 streams = ["dev", "stable"]
 keep_builds = 10
 
+# Fedora for StormCOS Lite, with or without the internet (#22): all metadata,
+# this base set with everything it may need, and any other package from the
+# first time a host asks for it. Every package has to have Fedora's signature.
+[[mirrors]]
+name = "fedora-43"
+arches = ["x86_64"]
+# Fedora 43 has no minimal-environment: its custom-environment is that, @core.
+groups = ["core", "custom-environment", "standard"]
+# Lite's compatibility base (stormcos-lite#32, deploy/live-packages.lock there).
+packages = [
+    "alternatives", "audit-libs", "bash", "bzip2-libs", "ca-certificates", "crypto-policies",
+    "diffutils", "efi-filesystem", "efibootmgr", "efivar-libs", "elfutils-default-yama-scope",
+    "elfutils-libelf", "elfutils-libs", "fedora-gpg-keys", "fedora-release",
+    "fedora-release-common", "fedora-release-identity-basic", "fedora-repos", "filesystem",
+    "findutils", "gawk", "glibc", "glibc-common", "glibc-minimal-langpack", "gmp", "gnulib-l10n",
+    "grep", "less", "libacl", "libattr", "libblkid", "libcap", "libcap-ng", "libeconf", "libfdisk",
+    "libffi", "libgcc", "liblastlog2", "libmount", "libselinux", "libsepol", "libsmartcols",
+    "libstdc++", "libtasn1", "libuuid", "libxcrypt", "libzstd", "mpfr", "ncurses-base",
+    "ncurses-libs", "openssl-libs", "p11-kit", "p11-kit-trust", "pam-libs", "pcre2", "pcre2-syntax",
+    "popt", "readline", "sed", "setup", "sqlite-libs", "strace", "systemd-libs", "tar",
+    "util-linux", "util-linux-core", "vim-data", "vim-minimal", "xz", "xz-libs", "zlib-ng-compat",
+]
+# The volume is the channels' too.
+max_gib = 40
+# C6E7 F081 CF80 E131 4667  6E88 829B 6066 3164 5531
+gpg_key = """
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+mQINBGa23M8BEAC47NwKLi/g2S9I2p5JtUbJ0y3m2St9zqkSENmYw/+R+WKvaP3S
+KSFQF3Qi6pqGXJ88ADJUkFYpOGGyoc0dieLCmIPqtWbwGvBVMxBRBeU3+hClwbSQ
+sysVnr8VxUwidfsIjNJavCZwB0ZoZbxdCPMQMOgQyTLX4OI/uKlPUzeymDHwxjb/
+tllflSTOGtdYe3giRzidxN+xbCb6UoXkl0+lJEFbsmp41O5D/Ur5N05lBrsEXoDu
+Fr99Kfv3Av7f3JfzDlkqC/EhmfxZEZvWj3hRdAfi2fFmtVcrdLfGIpQg6Y2Baphp
+PhaHqKl9zD5GWqu5GSXGoLaGXusBvwBKjS/g+VLo7pJfMsUF3sUduJNG3UThAsrp
+QLV3wQz0AMHVElRErOWdBDY0ddAKLPL7/mtxj39pGEpZ/dNtQkzgm7VCdP10QnQZ
+rwR2l8k7CPu0pylPCXmXvKFWV1uv9RnztlWY6BRmufKn+lJsN3Blh7ndi5rlCjR6
+mHVrQD/l6+8VmSD3/mDnbEXPyzBkSY5D1wpR7M5VXN5jVHROc4ZA5M88SyI48ESG
+NmeAwtGar45/X+wG47+EC4+JXpNO7BQrEvHgJxBdyoQ6KLDrEaqn/OQpxB4Gfmcv
+SwkWDpSk8wFm/pGlFK6J4b+ba7eOetW+aXrWSiFB1sTAg0OY+gds67OpWQARAQAB
+tDFGZWRvcmEgKDQzKSA8ZmVkb3JhLTQzLXByaW1hcnlAZmVkb3JhcHJvamVjdC5v
+cmc+iQJSBBMBCAA8FiEExufwgc+A4TFGZ26IgptgZjFkVTEFAma23M8CGw8FCwkI
+BwIDIgIBBhUKCQgLAgQWAgMBAh4HAheAAAoJEIKbYGYxZFUxagQP/RYWw5j0Gfvv
+lWkDQTjTVAnHtbKuQLYM13Lx5d3W1k0g6Xdrolf4yPjh4YPYVQDXksB4i6ULLbMo
+8u46UCPMQwCXTd3Ax9imYn+V74Isl/CkBbKQD9YfSJjhW3mSlPa27jo2uhqpdV0S
+xp05NWYnWrZN+GbtCUs1+rNTBevagOURtlZ8f0iPVRA/PxWzpjbRaGrCHlIYc3JO
+GKLUuQueLvOUg2pP8dtpll7S3xUe5Abyq2ifT34T0wHi6hJA3bfpXo1uNXRvGrNw
+gbJ7V6P7ioTcvyhS1h4zjelKFyvTnOKOy5D08HKmvTMWZQWEL7kDNymh1jMV7Abg
+4TPp808EiPF1GGAzXU56feaURSvIuix3MkjhGZsSQQH2kkkEIzq6j/EwmpyEMW38
+dtql4T2bVS/cTk/hRaqUKZlyrsL657g/4mFA1wDDM3895fYkHOpYF4JZ9SeDrhuc
+TgpC7/TW55l6vSiFtnQvcMfjpfCA6mCA4b75k+/xG9RxxBnYU0qVuUo/8pON31yQ
+D2AM2v7WbJBYVRYLlqPrkAZU5fe7+2wY7P7N0IAPwVA0TFJ1x6as3Kezdi/304mg
+oC98DBLjHaUpX2bTxKMtCzlmeqPiwtyNkA9O9IQO7qQzArBKxmAgof4wblN5SL8i
+fsjiJUqsK/gTYwJ744I/tzxOy5FXjA7z
+=Bqds
+-----END PGP PUBLIC KEY BLOCK-----
+"""
+
+[[mirrors.repos]]
+name = "fedora"
+url = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Everything/$basearch/os/"
+
+[[mirrors.repos]]
+name = "updates"
+url = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/$basearch/"
+
 # Who may upload and promote: `stormstar token --name ci --can upload` prints a
 # token and its stanza. Only the hash belongs here.
 # [[tokens]]

@@ -5,19 +5,26 @@ use std::sync::Arc;
 use axum::Router;
 use tokio::net::TcpListener;
 
-use crate::api::{self, channels::ChannelState};
+use crate::api::{self, channels::ChannelState, mirrors::MirrorState};
 use crate::auth::{self, Tokens};
 use crate::config::Config;
-use crate::content::{apt_channel::AptChannels, channel::Channels, download, serve};
+use crate::content::{apt_channel::AptChannels, channel::Channels, download, mirror::Mirrors, serve};
 use crate::tls::TlsListener;
 use crate::{db, web};
 
-/// Open the data directory and build the whole application.
+/// The whole application, without the mirrors' own work.
 pub fn app(config: Config) -> anyhow::Result<Router> {
+    Ok(open(config)?.0)
+}
+
+/// Open the data directory and build the whole application, with the mirrors
+/// that `serve` keeps current.
+pub fn open(config: Config) -> anyhow::Result<(Router, Arc<Mirrors>)> {
     config.ensure_dirs()?;
     let database = Arc::new(db::open_db(&format!("{}/db/stormstar.db", config.data_dir))?);
     let channels = Arc::new(Channels::open(database.clone(), &config)?);
     let apt = Arc::new(AptChannels::open(&config)?);
+    let mirrors = Arc::new(Mirrors::open(&config)?);
     let tokens = Arc::new(Tokens::new(&config.tokens)?);
     let config = Arc::new(config);
     let progress = download::new_progress_map();
@@ -36,8 +43,9 @@ pub fn app(config: Config) -> anyhow::Result<Router> {
     // What a pod's probes ask.
     .route("/healthz", axum::routing::get(api::health))
     .route("/health", axum::routing::get(api::health))
+    .merge(api::mirrors::routes().with_state(MirrorState { mirrors: mirrors.clone(), config: config.clone() }))
     .merge(api::channels::routes().with_state(ChannelState { channels: channels.clone(), apt, tokens, config }));
-    Ok(app.layer(axum::middleware::from_fn_with_state(channels, auth::guard_channels)))
+    Ok((app.layer(axum::middleware::from_fn_with_state(channels, auth::guard_channels)), mirrors))
 }
 
 /// Serve until `shutdown` resolves.
@@ -45,7 +53,8 @@ pub async fn serve(config: Config, shutdown: impl std::future::Future<Output = (
     let listen = config.listen.clone();
     let tls = config.tls.clone();
     // Making the first RSA key takes seconds.
-    let app = tokio::task::spawn_blocking(move || app(config)).await??;
+    let (app, mirrors) = tokio::task::spawn_blocking(move || open(config)).await??;
+    let mirroring = tokio::spawn(mirrors.run());
 
     let (stop, stopped) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
@@ -82,6 +91,8 @@ pub async fn serve(config: Config, shutdown: impl std::future::Future<Output = (
         }
         anyhow::Ok(())
     };
-    tokio::try_join!(plain, secure)?;
+    let served = tokio::try_join!(plain, secure);
+    mirroring.abort();
+    served?;
     Ok(())
 }

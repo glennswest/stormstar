@@ -22,6 +22,7 @@ class ServerConfig(unittest.TestCase):
         self.assertEqual(config['tls']['cert'], '/etc/stormstar/tls/tls.crt')
         channels = {c['name'] for c in config['channels']}
         self.assertEqual(channels, {'storm-rust', 'stormkernel', 'stormdesk', 'sqlair', 'baseos', 'appstream'})
+        self.assertEqual([m['name'] for m in config['mirrors']], ['fedora-43'])
         *uploaders, release = config['tokens']
         self.assertEqual({c for t in uploaders for c in t['channels']}, channels)
         for token in uploaders:

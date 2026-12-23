@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# The mirror of deploy/stormstar.toml against Fedora itself:
+# `sc-build --wait deploy/test-fedora.sh`. It fetches the base set, then
+# installs from it with dnf where there is no network at all.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ "${1:-}" != inside ]; then
+  test/build.sh >/dev/null
+  if [ "$(id -u)" = 0 ]; then exec unshare --mount "$0" inside; fi
+  exec unshare --map-root-user --map-auto --mount "$0" inside
+fi
+
+work=$(mktemp -d)
+trap 'kill "${server:-}" 2>/dev/null || true; rm -rf "$work"' EXIT
+python3 - "$work" <<'PY'
+import sys, pathlib, tomllib
+work = pathlib.Path(sys.argv[1])
+text = pathlib.Path("deploy/stormstar.toml").read_text()
+# The mirror alone: the channels' keys take minutes and are not used here.
+start = text.index("[[mirrors]]")
+text = f'listen = "127.0.0.1:8585"\ndata_dir = "{work}/data"\ndownload_concurrency = 8\n' + text[start:]
+assert [m["name"] for m in tomllib.loads(text)["mirrors"]] == ["fedora-43"]
+(work / "stormstar.toml").write_text(text)
+PY
+url=http://127.0.0.1:8585
+
+serve() {
+  "$@" test/out/stormstar --config "$work/stormstar.toml" serve >>"$work/log" 2>&1 &
+  server=$!
+}
+
+state() { curl -sf "$url/api/v1/mirrors" | python3 -c "import json,sys; a=json.load(sys.stdin)[0]['arches'][0]; print($1)"; }
+
+echo "== sync"
+start=$SECONDS
+serve
+until [ "$(state 'bool(a["synced_at"])' 2>/dev/null)" = True ]; do
+  kill -0 "$server" || { cat "$work/log"; exit 1; }
+  [ -z "$(state 'a["error"] or ""' 2>/dev/null)" ] || { state 'a["error"]'; exit 1; }
+  [ $((SECONDS - start)) -lt 3000 ] || { tail "$work/log"; echo "no sync in 50 minutes"; exit 1; }
+  sleep 5
+done
+echo "synced in $((SECONDS - start)) s"
+curl -sf "$url/api/v1/mirrors"; echo
+grep VmHWM "/proc/$server/status"
+du -sh "$work/data/mirrors/fedora-43"/*
+
+# `NAME PACKAGE...`: installed into an empty root, with dnf's own defaults.
+install() {
+  local root="$work/root-$1"
+  shift
+  mkdir -p "$root/etc/yum.repos.d"
+  curl -sf "$url/mirrors/fedora-43.repo" -o "$root/etc/yum.repos.d/fedora.repo"
+  dnf5 -y --installroot="$root" --releasever=43 --forcearch=x86_64 \
+    --setopt=cachedir="$root/var/cache/libdnf5" install "$@" >"$work/dnf" 2>&1 || { tail -30 "$work/dnf"; return 1; }
+  echo "installed: $(rpm --root "$root" -qa | wc -l) packages for $*"
+}
+export -f install state
+export work url
+
+echo "== on demand"
+install htop htop
+
+echo "== no network"
+kill "$server"; wait "$server" || true
+cat >"$work/offline" <<'SH'
+set -euo pipefail
+ip link set lo up
+if curl -s -m 5 -o /dev/null https://dl.fedoraproject.org/; then echo "there is a network"; exit 1; fi
+test/out/stormstar --config "$work/stormstar.toml" serve >>"$work/log" 2>&1 &
+server=$!
+trap 'kill $server' EXIT
+until curl -sf "$url/healthz" >/dev/null; do sleep 0.5; done
+install again htop
+install minimal @custom-environment
+install base @core @standard
+install compat $(python3 -c 'import tomllib,os; print(*tomllib.load(open(os.environ["work"]+"/stormstar.toml","rb"))["mirrors"][0]["packages"])')
+if install never gimp; then echo "gimp was never fetched"; exit 1; fi
+echo "gimp, never asked for, does not install: right"
+SH
+unshare --net bash "$work/offline"
+echo "== passed"

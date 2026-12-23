@@ -15,13 +15,31 @@ pub struct Group {
     pub id: String,
     pub name: String,
     pub packages: Vec<String>,
+    /// Those an installation of the group takes: all but the optional ones.
+    #[serde(skip)]
+    pub installs: Vec<String>,
 }
 
-/// The groups of a comps file, or why it is not one.
-pub fn parse(xml: &str) -> Result<Vec<Group>, String> {
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Environment {
+    pub id: String,
+    /// The groups it installs; not the ones it only offers.
+    pub groups: Vec<String>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Comps {
+    pub groups: Vec<Group>,
+    pub environments: Vec<Environment>,
+}
+
+/// What a comps file says, or why it is not one.
+pub fn parse(xml: &str) -> Result<Comps, String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().expand_empty_elements = true;
     let mut groups: Vec<Group> = Vec::new();
+    let mut environments: Vec<Environment> = Vec::new();
+    let mut optional = false;
     let mut path: Vec<String> = Vec::new();
     let mut text = String::new();
     let mut translated = false;
@@ -40,8 +58,9 @@ pub fn parse(xml: &str) -> Result<Vec<Group>, String> {
                 text.clear();
                 match parts(&path).as_slice() {
                     ["comps", "group"] => groups.push(Group::default()),
+                    ["comps", "environment"] => environments.push(Environment::default()),
                     ["comps", "group", "name"] => translated = e.attributes().next().is_some(),
-                    ["comps", "group", "packagelist", "packagereq"] => check_type(&e)?,
+                    ["comps", "group", "packagelist", "packagereq"] => optional = is_optional(&e)?,
                     _ => {}
                 }
             }
@@ -56,9 +75,22 @@ pub fn parse(xml: &str) -> Result<Vec<Group>, String> {
                                 return Err(format!("'{value}' in group '{}' is not a package name", group.id));
                             }
                             group.packages.push(value.to_string());
+                            if !optional {
+                                group.installs.push(value.to_string());
+                            }
                         }
                         ["comps", "group"] if !is_name(&group.id) => {
                             return Err(format!("a group's id is '{}'", group.id));
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(environment) = environments.last_mut() {
+                    match parts(&path).as_slice() {
+                        ["comps", "environment", "id"] => environment.id = value.to_string(),
+                        ["comps", "environment", "grouplist", "groupid"] => environment.groups.push(value.to_string()),
+                        ["comps", "environment"] if !is_name(&environment.id) => {
+                            return Err(format!("an environment's id is '{}'", environment.id));
                         }
                         _ => {}
                     }
@@ -88,17 +120,18 @@ pub fn parse(xml: &str) -> Result<Vec<Group>, String> {
             return Err(format!("group '{}' is in it twice", group.id));
         }
     }
-    Ok(groups)
+    Ok(Comps { groups, environments })
 }
 
 fn parts(path: &[String]) -> Vec<&str> {
     path.iter().map(String::as_str).collect()
 }
 
-fn check_type(e: &BytesStart<'_>) -> Result<(), String> {
-    let Some(kind) = e.try_get_attribute("type").map_err(|e| e.to_string())? else { return Ok(()) };
+fn is_optional(e: &BytesStart<'_>) -> Result<bool, String> {
+    let Some(kind) = e.try_get_attribute("type").map_err(|e| e.to_string())? else { return Ok(false) };
     match kind.value.as_ref() {
-        b"mandatory" | b"default" | b"optional" | b"conditional" => Ok(()),
+        b"mandatory" | b"default" | b"conditional" => Ok(false),
+        b"optional" => Ok(true),
         other => Err(format!("a packagereq's type is '{}'", String::from_utf8_lossy(other))),
     }
 }
@@ -123,18 +156,22 @@ mod tests {
     <packagelist>
       <packagereq type="mandatory">lite-init</packagereq>
       <packagereq>libstdc++</packagereq>
+      <packagereq type="optional">strace</packagereq>
     </packagelist>
   </group>
   <group><id>empty</id><name>Empty</name><packagelist/></group>
-  <environment><id>lite</id><name>Lite</name><grouplist><groupid>lite-core</groupid></grouplist></environment>
+  <environment><id>lite</id><name>Lite</name><grouplist><groupid>lite-core</groupid></grouplist>
+    <optionlist><groupid>empty</groupid></optionlist></environment>
 </comps>
 "#;
-        let groups = parse(xml).unwrap();
+        let Comps { groups, environments } = parse(xml).unwrap();
         assert_eq!(groups.len(), 2);
         assert_eq!((groups[0].id.as_str(), groups[0].name.as_str()), ("lite-core", "Lite & core"));
-        assert_eq!(groups[0].packages, ["lite-init", "libstdc++"]);
+        assert_eq!(groups[0].packages, ["lite-init", "libstdc++", "strace"]);
+        assert_eq!(groups[0].installs, ["lite-init", "libstdc++"]);
+        assert_eq!(environments, [Environment { id: "lite".into(), groups: vec!["lite-core".into()] }]);
         assert!(groups[1].packages.is_empty());
-        assert_eq!(parse("<comps/>").unwrap(), []);
+        assert_eq!(parse("<comps/>").unwrap(), Comps::default());
     }
 
     #[test]
@@ -152,6 +189,7 @@ mod tests {
             group("<id>two words</id>"),
             group("<id>a</id><packagelist><packagereq/></packagelist>"),
             group("<id>a</id><packagelist><packagereq type=\"mandatry\">b</packagereq></packagelist>"),
+            "<comps><environment/></comps>".into(),
             "<comps><group><id>a</id></group><group><id>a</id></group></comps>".into(),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");

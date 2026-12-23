@@ -6,16 +6,17 @@ Cloudflare store (stormchannel) mirrors what is promoted here, and nothing is
 published there from anywhere else.
 
 ## Version
-Current: **0.9.0**. The one location is `Cargo.toml` (the binary and the health
+Current: **0.10.0**. The one location is `Cargo.toml` (the binary and the health
 route read `CARGO_PKG_VERSION`), plus `Cargo.lock` and this line.
 
 ## Layout
 - `src/content/channel.rs`, `apt_channel.rs`: the RPM and APT channels: upload, sign, publish, promote, export.
 - `src/content/snapshot.rs`, `rpmmd.rs`: an immutable, signed repository on disk per published version.
 - `src/content/comps.rs`: package groups, checked. A channel's current ones are its `ChannelGroups` row; each version has its own copy.
+- `src/content/mirror.rs`: mirrors of a distribution (#22), in files under `<data_dir>/mirrors`, no database rows. `closure.rs`: what a base set may need.
 - `src/content/signing.rs`: the channel's OpenPGP key. `src/auth.rs`: API tokens and the guard on channel-managed objects.
 - `src/content/{repo,download,deb,errata}.rs`: upstream sync. `src/content/ordinary.rs`: ordinary view snapshots. `src/content/serve.rs`: HTTP repositories.
-- `docs/channels.md`: operation. `docs/export-format.md`: the hand-off to stormchannel.
+- `docs/channels.md`: operation. `docs/mirrors.md`: the Fedora mirror. `docs/export-format.md`: the hand-off to stormchannel.
 - `test/`: the dnf and apt test containers (stormcentral `docs/test-standard.md`).
 
 ## Build and test
@@ -28,6 +29,11 @@ Database models are encoded with bincode: a field added to an existing model mak
 old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 
 ## Work plan
+### #22: Fedora mirror (owner: the middle path)
+- [x] All metadata, a complete base set, the rest on demand, signatures checked on every fetch; Fedora 43 in `deploy/stormstar.toml`
+- [ ] One build and test round and `deploy/test-fedora.sh`, then request the component image
+- [ ] On forge1 (stormcentral#2302): `dnf` and `stormdnf` install from it, StormCOS Lite with StormKernel first
+
 ### #20: retention and whole-build uploads
 - [x] `keep_builds` per channel, crash-safe removal, retired names stay taken; a build's packages as one version (RPM and deb)
 - [x] One build and test round (passed at `af721ad`), then request the component image

@@ -16,6 +16,7 @@ Lightweight RPM and APT content management for edge deployments. Single static R
 - **APT-compatible HTTP repo serving** (dists/pool layout at `/pulp/deb/`)
 - Repository metadata API responses omit stored upstream credentials; sync continues to use them
 - Web UI with HTMX interactivity (Dracula dark theme, content type selection, type badges)
+- **Mirrors of a distribution**: full metadata, a base set that installs without the internet, and every other package from its first use, signatures checked ([docs/mirrors.md](docs/mirrors.md))
 - CLI management (channel, token, repo, cv, env, host, key, errata commands) with deb-specific flags
 - Embedded database (native_db/redb — zero external dependencies)
 - TLS via rustls (no OpenSSL dependency), beside or instead of plain HTTP
@@ -142,6 +143,7 @@ All endpoints under `/api/v1/`:
 |----------|-----------|
 | Health | `GET /health` |
 | Channels | see [docs/channels.md](docs/channels.md) |
+| Mirrors | see [docs/mirrors.md](docs/mirrors.md) |
 | Organizations | `GET/POST /organizations`, `GET/PUT/DELETE /organizations/:id` |
 | Products | `GET/POST /products`, `GET/PUT/DELETE /products/:id` |
 | Repositories | `GET/POST /repos`, `GET/PUT/DELETE /repos/:id`, `POST /repos/:id/sync`, `GET /repos/:id/packages` |

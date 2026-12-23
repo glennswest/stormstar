@@ -773,7 +773,7 @@ impl Channels {
         }
         let invalid = |e: String| Error::Invalid(format!("not a usable comps file: {e}"));
         let xml = String::from_utf8(std::fs::read(&file.file)?).map_err(|e| invalid(e.to_string()))?;
-        let groups = comps::parse(&xml).map_err(invalid)?;
+        let groups = comps::parse(&xml).map_err(invalid)?.groups;
 
         let _lock = self.lock();
         let old = self.groups(channel)?;
@@ -1339,7 +1339,7 @@ pub(crate) fn check_kept<'a>(names: impl Iterator<Item = &'a str>, keep: Option<
     Ok(())
 }
 
-fn is_channel_name(name: &str) -> bool {
+pub(crate) fn is_channel_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && !name.starts_with('-')
