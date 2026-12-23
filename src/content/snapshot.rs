@@ -78,6 +78,18 @@ fn build_in(dir: &Path, members: &[Member], key: &ChannelKey, revision: i64) -> 
     Ok(())
 }
 
+/// Removes what it lists when dropped, unless that was cleared first.
+#[derive(Default)]
+pub struct Cleanup(pub Vec<PathBuf>);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        }
+    }
+}
+
 pub fn link_or_copy(from: &Path, to: &Path) -> Result<()> {
     if std::fs::hard_link(from, to).is_err() {
         std::fs::copy(from, to)

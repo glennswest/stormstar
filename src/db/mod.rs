@@ -26,6 +26,8 @@ pub static MODELS: Lazy<Models> = Lazy::new(|| {
     models.define::<SyncLog>().expect("SyncLog model");
     models.define::<PackageProvenance>().expect("PackageProvenance model");
     models.define::<Promotion>().expect("Promotion model");
+    models.define::<RetiredPackage>().expect("RetiredPackage model");
+    models.define::<PendingRemoval>().expect("PendingRemoval model");
     models
 });
 

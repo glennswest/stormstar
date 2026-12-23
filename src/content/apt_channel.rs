@@ -1,7 +1,7 @@
 //! Immutable APT repositories for packages produced by our own builds.
 //! The signed Release file, package bytes and provenance advance together.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -12,10 +12,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::channel::{check_meta, check_streams, Error, UploadMeta};
-use super::channel::Export;
+use super::channel::{check_kept, check_meta, check_streams, Error, Export, Incoming, UploadMeta, Uploaded};
 use super::signing::ChannelKey;
-use super::snapshot::{link_or_copy, sync_dir, write_synced};
+use super::snapshot::{link_or_copy, Cleanup, sync_dir, write_synced};
 use crate::config::Config;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -49,8 +48,22 @@ pub struct AptPromotion {
     pub promoted_by: String,
 }
 
+/// Versions an environment still serves files of after a promotion.
+const SERVED_BACK: usize = 4;
+
+/// A deb that retention removed. Its name stays taken.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Retired {
+    name: String,
+    version: String,
+    arch: String,
+    source_commit: String,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Index {
+    #[serde(default)]
+    retired: Vec<Retired>,
     packages: Vec<DebRecord>,
     versions: Vec<Version>,
     promotions: BTreeMap<String, Vec<AptPromotion>>,
@@ -67,14 +80,8 @@ struct AptChannel {
     arches: Vec<String>,
     /// In order; never empty. Uploads are published in the first.
     streams: Vec<String>,
+    keep_builds: Option<u32>,
     key: ChannelKey,
-}
-
-#[derive(Serialize)]
-pub struct UploadedDeb {
-    pub created: bool,
-    pub package: DebRecord,
-    pub library: BTreeMap<String, u32>,
 }
 
 #[derive(Serialize)]
@@ -116,9 +123,12 @@ impl AptChannels {
                         index.promotions.contains_key(first),
                         "channel '{}' was made with another first stream than '{first}': that cannot change", c.name
                     );
+                    let mut index = index;
+                    if retire(&mut index, first, c.keep_builds) { save(&dir, &index)?; }
+                    if c.keep_builds.is_some() { sweep(&dir, &index); }
                 }
             }
-            channels.push(AptChannel { name: c.name.clone(), arches: c.arches.clone(), streams: c.streams.clone(), key });
+            channels.push(AptChannel { name: c.name.clone(), arches: c.arches.clone(), streams: c.streams.clone(), keep_builds: c.keep_builds, key });
         }
         Ok(Self { root, channels, write: Mutex::new(()) })
     }
@@ -136,61 +146,99 @@ impl AptChannels {
         self.root.join(channel).join(arch)
     }
 
-    pub fn upload(&self, channel: &str, file: &Path, meta: &UploadMeta) -> std::result::Result<UploadedDeb, Error> {
+    /// Publish a build's debs to the first stream as one version of each
+    /// architecture: every package is checked, and every version built, before
+    /// any is served.
+    pub fn upload(&self, channel: &str, files: &[Incoming], meta: &UploadMeta) -> std::result::Result<Uploaded<DebRecord>, Error> {
         let c = self.channel(channel)?;
         check_meta(meta)?;
-        let parsed = parse_deb(file).map_err(|e| Error::Invalid(format!("invalid deb: {e:#}")))?;
-        let targets: Vec<_> = c.arches.iter().filter(|arch| parsed.arch == "all" || deb_arch(arch) == parsed.arch).collect();
-        if targets.is_empty() {
-            return Err(Error::Invalid(format!("architecture '{}' is not in channel '{channel}'", parsed.arch)));
+        if files.is_empty() { return Err(Error::Invalid("no packages in the build".into())); }
+        let mut arrived: Vec<(&Incoming, DebRecord)> = Vec::with_capacity(files.len());
+        for incoming in files {
+            let parsed = parse_deb(&incoming.file).map_err(|e| Error::Invalid(format!("invalid deb: {e:#}")))?;
+            if !c.arches.iter().any(|arch| goes_to(&parsed.arch, arch)) {
+                return Err(Error::Invalid(format!("architecture '{}' is not in channel '{channel}'", parsed.arch)));
+            }
+            let record = DebRecord {
+                name: parsed.name, version: parsed.version, arch: parsed.arch,
+                path: format!("pool/main/{}.deb", incoming.sha256), sha256: incoming.sha256.clone(),
+                size: std::fs::metadata(&incoming.file)?.len(),
+                description: parsed.description, source_repo: meta.source_repo.clone(),
+                source_commit: meta.source_commit.clone(), build_id: meta.build_id.clone(),
+                uploaded_by: meta.uploaded_by.clone(), uploaded_at: chrono::Utc::now().to_rfc3339(),
+            };
+            if arrived.iter().any(|(_, r)| r.name == record.name && r.version == record.version && r.arch == record.arch) {
+                return Err(Error::Invalid(format!("{} {} {} is in the build twice", record.name, record.version, record.arch)));
+            }
+            arrived.push((incoming, record));
         }
+        for arch in &c.arches {
+            let names = arrived.iter().filter(|(_, r)| goes_to(&r.arch, arch)).map(|(_, r)| r.name.as_str());
+            check_kept(names, c.keep_builds)?;
+        }
+
         let _lock = self.lock();
         let mut library = BTreeMap::new();
-        let mut created = false;
-        let size = std::fs::metadata(file)?.len();
-        let record = DebRecord {
-            name: parsed.name, version: parsed.version, arch: parsed.arch,
-            path: format!("pool/main/{}.deb", meta.sha256), sha256: meta.sha256.clone(), size,
-            description: parsed.description, source_repo: meta.source_repo.clone(),
-            source_commit: meta.source_commit.clone(), build_id: meta.build_id.clone(),
-            uploaded_by: meta.uploaded_by.clone(), uploaded_at: chrono::Utc::now().to_rfc3339(),
-        };
-        // Check every target before writing any of them.
         let mut states = Vec::new();
-        for arch in &targets {
+        for arch in &c.arches {
             let dir = self.dir(channel, arch);
+            let mut wanted = arrived.iter().filter(|(_, r)| goes_to(&r.arch, arch)).peekable();
+            if wanted.peek().is_none() { continue; }
             let index = load(&dir)?;
-            if let Some(old) = index.packages.iter().find(|p| p.name == record.name && p.version == record.version && p.arch == record.arch) {
-                if old.sha256 != record.sha256 || old.source_commit != record.source_commit {
-                    return Err(Error::Conflict(format!("{} {} {} already exists with other bytes or commit", record.name, record.version, record.arch)));
+            let mut new = Vec::new();
+            for (incoming, record) in wanted {
+                let named = format!("{} {} {}", record.name, record.version, record.arch);
+                match index.packages.iter().find(|p| p.name == record.name && p.version == record.version && p.arch == record.arch) {
+                    Some(old) if old.sha256 == record.sha256 && old.source_commit == record.source_commit => {}
+                    Some(_) => return Err(Error::Conflict(format!("{named} already exists with other bytes or commit"))),
+                    None => {
+                        if let Some(old) = index.retired.iter().find(|p| p.name == record.name && p.version == record.version && p.arch == record.arch) {
+                            return Err(Error::Conflict(format!("{named} was here, from commit {}, and was retired: raise its version", old.source_commit)));
+                        }
+                        new.push((*incoming, record.clone()));
+                    }
                 }
             }
-            states.push(((*arch).clone(), dir, index));
+            library.insert(arch.clone(), index.versions.last().context("missing APT version")?.number);
+            if !new.is_empty() { states.push((arch, dir, index, new)); }
         }
-        for (arch, dir, mut index) in states {
-            if !index.packages.iter().any(|p| p.name == record.name && p.version == record.version && p.arch == record.arch) {
+
+        let created = !states.is_empty();
+        let mut staged = Vec::new();
+        for (arch, dir, mut index, new) in states {
+            let mut guard = Cleanup::default();
+            for (incoming, record) in new {
                 let dest = dir.join(&record.path);
                 std::fs::create_dir_all(dest.parent().context("deb pool path")?)?;
-                if !dest.exists() { link_or_copy(file, &dest)?; }
-                let mut packages = index.packages.clone();
-                packages.push(record.clone());
-                packages.sort_by(|a, b| (&a.name, &a.version, &a.arch).cmp(&(&b.name, &b.version, &b.arch)));
-                let version = Version { id: Uuid::new_v4().to_string(), number: index.versions.last().map_or(1, |v| v.number + 1), packages: packages.clone() };
-                stage(&dir, channel, &arch, &version, &c.key)?;
-                index.packages = packages;
-                let serial = index.promotions.get(&c.streams[0]).and_then(|p| p.last()).map_or(1, |p| p.serial + 1);
-                index.promotions.entry(c.streams[0].clone()).or_default().push(AptPromotion {
-                    version: version.number,
-                    serial,
-                    promoted_at: chrono::Utc::now().to_rfc3339(), promoted_by: "stormstar".into(),
-                });
-                index.versions.push(version);
-                save(&dir, &index)?;
-                created = true;
+                if !dest.exists() {
+                    link_or_copy(&incoming.file, &dest)?;
+                    guard.0.push(dest);
+                }
+                index.packages.push(record);
             }
-            library.insert(arch, index.versions.last().context("missing APT version")?.number);
+            let version = Version {
+                id: Uuid::new_v4().to_string(),
+                number: index.versions.last().map_or(1, |v| v.number + 1),
+                packages: newest(index.packages.clone(), c.keep_builds),
+            };
+            stage(&dir, channel, arch, &version, &c.key)?;
+            guard.0.push(dir.join("versions").join(&version.id));
+            library.insert(arch.clone(), version.number);
+            let history = index.promotions.entry(c.streams[0].clone()).or_default();
+            history.push(AptPromotion {
+                version: version.number, serial: history.last().map_or(1, |p| p.serial + 1),
+                promoted_at: chrono::Utc::now().to_rfc3339(), promoted_by: "stormstar".into(),
+            });
+            index.versions.push(version);
+            retire(&mut index, &c.streams[0], c.keep_builds);
+            staged.push((dir, index, guard));
         }
-        Ok(UploadedDeb { created, package: record, library })
+        for (dir, index, mut guard) in staged {
+            save(&dir, &index)?;
+            guard.0.clear();
+            if c.keep_builds.is_some() { sweep(&dir, &index); }
+        }
+        Ok(Uploaded { created, packages: arrived.into_iter().map(|(_, r)| r).collect(), library })
     }
 
     pub fn promote(&self, channel: &str, to: &str, arch: Option<&str>, version: Option<u32>, by: &str)
@@ -215,6 +263,9 @@ impl AptChannels {
                 Some(v) => history.iter().rev().find(|p| p.version == v),
                 None => history.last(),
             }).ok_or_else(|| Error::Conflict(format!("{a} version has not been in {prior}")))?.version;
+            if !index.versions.iter().any(|v| v.number == chosen) {
+                return Err(Error::Conflict(format!("{a} version {chosen} is no longer kept")));
+            }
             states.push((a.clone(), dir, index, chosen));
         }
         let mut result = BTreeMap::new();
@@ -226,7 +277,9 @@ impl AptChannels {
                 let p = AptPromotion { version: chosen, serial: history.last().map_or(1, |p| p.serial + 1),
                     promoted_at: chrono::Utc::now().to_rfc3339(), promoted_by: by.into() };
                 history.push(p.clone());
+                retire(&mut index, &c.streams[0], c.keep_builds);
                 save(&dir, &index)?;
+                if c.keep_builds.is_some() { sweep(&dir, &index); }
                 p
             };
             result.insert(arch, promotion);
@@ -315,7 +368,7 @@ impl AptChannels {
         }
         let i = load(&dir)?;
         let history = i.promotions.get(env).ok_or_else(|| Error::NotFound(format!("nothing in {env}")))?;
-        history.iter().rev().take(4).filter_map(|p| i.versions.iter().find(|v| v.number == p.version))
+        history.iter().rev().take(SERVED_BACK).filter_map(|p| i.versions.iter().find(|v| v.number == p.version))
             .map(|v| dir.join("versions").join(&v.id).join(path))
             .find(|p| p.is_file()).ok_or_else(|| Error::NotFound(format!("no such APT file: {path}")))
     }
@@ -328,6 +381,61 @@ impl AptChannels {
         Ok(self.dir(channel, arch))
     }
 }
+
+/// The newest `keep` builds of each package, by upload, in the order of Packages.
+fn newest(mut packages: Vec<DebRecord>, keep: Option<u32>) -> Vec<DebRecord> {
+    if let Some(keep) = keep {
+        packages.sort_by_cached_key(|p| std::cmp::Reverse((chrono::DateTime::parse_from_rfc3339(&p.uploaded_at).ok(), p.version.clone())));
+        let mut seen: HashMap<String, u32> = HashMap::new();
+        packages.retain(|p| {
+            let count = seen.entry(p.name.clone()).or_default();
+            *count += 1;
+            *count <= keep
+        });
+    }
+    packages.sort_by(|a, b| (&a.name, &a.version, &a.arch).cmp(&(&b.name, &b.version, &b.arch)));
+    packages
+}
+
+/// Drop the versions no stream serves or lately served, and the packages no
+/// remaining version holds. True when it dropped any.
+fn retire(index: &mut Index, first: &str, keep: Option<u32>) -> bool {
+    let Some(keep) = keep else { return false };
+    let mut kept = HashSet::new();
+    for (stream, history) in &index.promotions {
+        let back = if stream == first { SERVED_BACK.max(keep as usize) } else { SERVED_BACK };
+        kept.extend(history.iter().rev().take(back).map(|p| p.version));
+    }
+    let before = index.versions.len();
+    index.versions.retain(|v| kept.contains(&v.number));
+    if index.versions.len() == before { return false; }
+    let used: HashSet<&str> = index.versions.iter().flat_map(|v| &v.packages).map(|p| p.path.as_str()).collect();
+    let (packages, gone): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut index.packages).into_iter().partition(|p| used.contains(p.path.as_str()));
+    index.packages = packages;
+    index.retired.extend(gone.into_iter().map(|p| Retired {
+        name: p.name, version: p.version, arch: p.arch, source_commit: p.source_commit,
+    }));
+    true
+}
+
+/// Remove the version directories and pool files the saved index does not
+/// name. What cannot be removed is logged and tried again the next time.
+fn sweep(dir: &Path, index: &Index) {
+    let versions: HashSet<&str> = index.versions.iter().map(|v| v.id.as_str()).collect();
+    let pool: HashSet<&str> = index.packages.iter().filter_map(|p| p.path.strip_prefix("pool/main/")).collect();
+    for (place, named) in [("versions", versions), ("pool/main", pool)] {
+        let Ok(entries) = std::fs::read_dir(dir.join(place)) else { continue };
+        for entry in entries.flatten().filter(|e| !e.file_name().to_str().is_some_and(|n| named.contains(n))) {
+            let path = entry.path();
+            let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            if let Err(e) = removed { tracing::error!("removing {}: {e}", path.display()); }
+        }
+    }
+}
+
+/// Whether a deb of architecture `deb` belongs in the repository for `arch`.
+fn goes_to(deb: &str, arch: &str) -> bool { deb == "all" || deb == deb_arch(arch) }
 
 fn deb_arch(arch: &str) -> &str { if arch == "x86_64" { "amd64" } else { "arm64" } }
 

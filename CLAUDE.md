@@ -6,7 +6,7 @@ Cloudflare store (stormchannel) mirrors what is promoted here, and nothing is
 published there from anywhere else.
 
 ## Version
-Current: **0.7.0**. The one location is `Cargo.toml` (the binary and the health
+Current: **0.8.0**. The one location is `Cargo.toml` (the binary and the health
 route read `CARGO_PKG_VERSION`), plus `Cargo.lock` and this line.
 
 ## Layout
@@ -27,6 +27,10 @@ Database models are encoded with bincode: a field added to an existing model mak
 old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 
 ## Work plan
+### #20: retention and whole-build uploads
+- [x] `keep_builds` per channel, crash-safe removal, retired names stay taken; a build's packages as one version (RPM and deb)
+- [ ] One build and test round, then request the component image
+
 ### #19: stormkernel, stormdesk and sqlair channels
 - [x] Streams per channel (`dev` → `stable`), project tokens held to their sources, the three channels in `deploy/stormstar.toml`, `deploy/forge1.py` with a token a project
 - [x] One build and test round (passed at `5b6a646`), then request the component image

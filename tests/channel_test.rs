@@ -39,7 +39,7 @@ impl Server {
             max_upload_mib: 1,
             channels: vec![
                 channel("storm-rust", &["x86_64", "aarch64"], &["library", "test", "prod"]),
-                channel("stormkernel", &["x86_64"], &["dev", "stable"]),
+                ChannelConfig { keep_builds: Some(2), ..channel("stormkernel", &["x86_64"], &["dev", "stable"]) },
             ],
             tokens: vec![
                 token("ci", upload_hash, Right::Upload),
@@ -86,6 +86,36 @@ impl Server {
     async fn upload_kernel(&self, rpm: &[u8], source_repo: &str) -> (StatusCode, Value) {
         let query = format!("sha256={}&source_repo={source_repo}&source_commit={COMMIT}", sha(rpm));
         self.post(&self.kernel_uploader, &format!("stormkernel/packages?{query}"), rpm.to_vec()).await
+    }
+
+    /// A kernel build's packages, as one tar. `route` is `builds` or `deb/builds`.
+    async fn upload_kernel_build(&self, route: &str, packages: &[Vec<u8>]) -> (StatusCode, Value) {
+        let mut tar = tar::Builder::new(Vec::new());
+        for (i, package) in packages.iter().enumerate() {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(package.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, format!("{i}.pkg"), package.as_slice()).unwrap();
+        }
+        let tar = tar.into_inner().unwrap();
+        let query = format!("sha256={}&source_repo=glennswest/stormkernel&source_commit={COMMIT}", sha(&tar));
+        self.post(&self.kernel_uploader, &format!("stormkernel/{route}?{query}"), tar).await
+    }
+
+    /// Every file the channels hold, by path.
+    fn files(&self) -> Vec<String> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() { walk(&path, out) } else { out.push(path.to_str().unwrap().into()) }
+            }
+        }
+        let mut out = Vec::new();
+        for place in ["repos", "cv_versions", "apt_channels", "uploads"] {
+            walk(&std::path::Path::new(&self.config.data_dir).join(place), &mut out);
+        }
+        out.sort();
+        out
     }
 
     async fn post(&self, token: &str, path: &str, body: Vec<u8>) -> (StatusCode, Value) {
@@ -146,6 +176,7 @@ fn channel(name: &str, arches: &[&str], streams: &[&str]) -> ChannelConfig {
         name: name.into(),
         arches: owned(arches),
         streams: owned(streams),
+        keep_builds: None,
         signing_key_file: None,
         key_bits: 2048,
     }
@@ -168,6 +199,35 @@ fn rpm(name: &str, version: &str, arch: &str) -> Vec<u8> {
         .unwrap();
     let mut out = Vec::new();
     package.write(&mut out).unwrap();
+    out
+}
+
+/// A deb with nothing in it.
+fn deb(name: &str, version: &str) -> Vec<u8> {
+    let tar_gz = |files: &[(&str, String)]| {
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(gz);
+        for (path, text) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(text.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, path, text.as_bytes()).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap()
+    };
+    let control = format!("Package: {name}\nVersion: {version}\nArchitecture: amd64\nDescription: demo\n");
+    let mut out = b"!<arch>\n".to_vec();
+    for (member, data) in [
+        ("debian-binary", b"2.0\n".to_vec()),
+        ("control.tar.gz", tar_gz(&[("control", control)])),
+        ("data.tar.gz", tar_gz(&[])),
+    ] {
+        out.extend(format!("{member:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, 100644, data.len()).bytes());
+        out.extend(&data);
+        if data.len() % 2 == 1 {
+            out.push(b'\n');
+        }
+    }
     out
 }
 
@@ -333,6 +393,111 @@ async fn a_build_is_in_dev_at_once_and_in_stable_when_promoted() {
     let apt = s.json("/api/v1/channels/stormkernel/deb").await;
     assert_eq!(apt[0]["stable"]["version"], 1);
     s.ok("/apt/channels/stormkernel/stable/x86_64/dists/stormkernel/Release").await;
+}
+
+#[tokio::test]
+async fn a_build_is_one_version_or_none() {
+    let s = Server::start();
+    let module = |name: &str| rpm(&format!("stormkernel-module-{name}"), "1.0", "x86_64");
+    let build = [rpm("stormkernel", "1.0", "x86_64"), module("ahci"), module("net")];
+    let (status, answer) = s.upload_kernel_build("builds", &build).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!(answer["library"], json!({ "x86_64": 2 }));
+    let sent: Vec<String> = build.iter().map(|p| sha(p)).collect();
+    let recorded: Vec<&str> =
+        answer["packages"].as_array().unwrap().iter().map(|p| p["upload_sha256"].as_str().unwrap()).collect();
+    assert_eq!(recorded, sent);
+    assert_eq!(s.repository_of("stormkernel", "dev", "x86_64").await.len(), 3);
+    let (status, again) = s.upload_kernel_build("builds", &build).await;
+    assert_eq!((status, &again["library"]), (StatusCode::OK, &json!({ "x86_64": 2 })));
+
+    // One bad package and nothing of the build is there.
+    let before = (s.files(), s.json("/api/v1/channels/stormkernel").await);
+    let new = module("usb");
+    let mut changed = Vec::new();
+    rpm::PackageBuilder::new("stormkernel-module-net", "1.0", "MIT", "x86_64", "Other bytes")
+        .release("1")
+        .build()
+        .unwrap()
+        .write(&mut changed)
+        .unwrap();
+    for (bad, expected) in [
+        (b"not an rpm".to_vec(), StatusCode::BAD_REQUEST),
+        (rpm("demo", "1.0", "aarch64"), StatusCode::BAD_REQUEST),
+        (new.clone(), StatusCode::BAD_REQUEST),
+        (changed, StatusCode::CONFLICT),
+    ] {
+        let (status, answer) = s.upload_kernel_build("builds", &[new.clone(), bad]).await;
+        assert_eq!(status, expected, "{answer}");
+    }
+    assert_eq!(s.upload_kernel_build("builds", &[]).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!((s.files(), s.json("/api/v1/channels/stormkernel").await), before);
+
+    let (status, answer) = s.upload_kernel_build("deb/builds", &[deb("a", "1"), deb("b", "1")]).await;
+    assert_eq!((status, &answer["library"]), (StatusCode::CREATED, &json!({ "x86_64": 2 })), "{answer}");
+    let before = s.files();
+    let (status, _) = s.upload_kernel_build("deb/builds", &[deb("c", "1"), b"no deb".to_vec()]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(s.files(), before);
+}
+
+/// The test channel keeps two builds.
+#[tokio::test]
+async fn old_builds_go_and_what_stable_serves_stays() {
+    let mut s = Server::start();
+    let kernel = |n: u32| vec![rpm("stormkernel", &format!("{n}.0"), "x86_64"), rpm("stormkernel-module-net", &format!("{n}.0"), "x86_64")];
+    let debs = |n: u32| vec![deb("a", &n.to_string()), deb("b", &n.to_string())];
+    let promote = |version: Option<u32>| json!({ "to": "stable", "arch": "x86_64", "version": version }).to_string().into_bytes();
+    let mut used = Vec::new();
+    for n in 1..=12 {
+        assert_eq!(s.upload_kernel_build("builds", &kernel(n)).await.0, StatusCode::CREATED);
+        assert_eq!(s.upload_kernel_build("deb/builds", &debs(n)).await.0, StatusCode::CREATED);
+        if n == 1 {
+            assert_eq!(s.post(&s.promoter, "stormkernel/promote", promote(None)).await.0, StatusCode::OK);
+            assert_eq!(s.post(&s.promoter, "stormkernel/deb/promote", promote(None)).await.0, StatusCode::OK);
+        }
+        used.push(s.files().len());
+    }
+    assert!(used[7..].iter().all(|n| *n == used[7]), "level once the first builds are gone: {used:?}");
+
+    let versions = |packages: Vec<repodata::PrimaryPackage>| {
+        let mut out: Vec<String> = packages.into_iter().map(|p| p.version).collect();
+        out.sort();
+        out
+    };
+    let check = async |s: &Server| {
+        assert_eq!(versions(s.repository_of("stormkernel", "dev", "x86_64").await), ["11.0", "11.0", "12.0", "12.0"]);
+        assert_eq!(versions(s.repository_of("stormkernel", "stable", "x86_64").await), ["1.0", "1.0"]);
+        s.ok("/channels/stormkernel/stable/x86_64/Packages/s/stormkernel-1.0-1.x86_64.rpm").await;
+        s.ok("/api/v1/channels/stormkernel/export/stable/x86_64").await;
+        s.ok("/api/v1/channels/stormkernel/deb/export/stable/x86_64").await;
+        let debs = |list: Value| list.as_array().unwrap().iter().map(|p| p["version"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(debs(s.json("/api/v1/channels/stormkernel/deb/packages/dev/x86_64").await), ["11", "12", "11", "12"]);
+        assert_eq!(debs(s.json("/api/v1/channels/stormkernel/deb/packages/stable/x86_64").await), ["1", "1"]);
+    };
+    check(&s).await;
+
+    // A retired build cannot be promoted, and its name is not free again.
+    for path in ["stormkernel/promote", "stormkernel/deb/promote"] {
+        let (status, answer) = s.post(&s.promoter, path, promote(Some(4))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert!(answer["error"].as_str().unwrap().contains("no longer kept"), "{answer}");
+    }
+    assert_eq!(s.upload_kernel_build("builds", &kernel(4)).await.0, StatusCode::CONFLICT);
+    assert_eq!(s.upload_kernel_build("deb/builds", &debs(4)).await.0, StatusCode::CONFLICT);
+
+    let files = s.files();
+    s.app = Router::new(); // closes the database
+    s.app = stormstar::server::app(s.config.clone()).unwrap();
+    check(&s).await;
+    assert_eq!(s.files(), files);
+
+    // What stable leaves behind goes too, once it has served four since.
+    for n in 13..=17 {
+        s.upload_kernel_build("builds", &kernel(n)).await;
+        s.post(&s.promoter, "stormkernel/promote", promote(None)).await;
+    }
+    assert!(!s.files().iter().any(|f| f.ends_with("/stormkernel-1.0-1.x86_64.rpm")));
 }
 
 #[tokio::test]

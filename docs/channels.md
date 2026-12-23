@@ -38,6 +38,23 @@ Library, Test and Prod below are `storm-rust`'s; in a channel with `dev` and
 `stable`, read `dev` for Library and `stable` for Prod. The first stream of a
 channel cannot be changed once the channel exists: the start is refused.
 
+### What is kept
+
+`keep_builds = K` on a channel (the three development channels: 10) bounds
+what its first stream holds. A new version there has the newest K uploads of
+each package name. The versions kept are the first stream's last K (at least
+4) and the last 4 of each later stream, so a version `stable` serves, or could
+be asked for by a client that read the one before, stays whole. Every other
+version is removed after an upload or promotion, and so is each package that no
+remaining version holds.
+
+- A version that is gone cannot be promoted: 409.
+- A removed package's name stays taken. The same name again is refused with
+  409, as for a package still there.
+- A name that carries the version (`kernel-7.4.0`) is a new package each time,
+  and is never removed. Put the version in the version field.
+- Without `keep_builds`, as in `storm-rust`, nothing is ever removed.
+
 ## Set it up
 
 ```toml
@@ -49,6 +66,7 @@ arches = ["x86_64", "aarch64"]
 name = "sqlair"
 arches = ["x86_64"]
 streams = ["dev", "stable"]          # default: library, test, prod
+keep_builds = 10                     # default: every build
 
 [[tokens]]
 name = "sqlair"
@@ -102,7 +120,10 @@ stormstar channel upload stormkernel stormkernel-*.rpm \
 stormstar channel promote stormkernel --to stable
 ```
 
-Each answer names the package, its commit and its sha256, as sent
+**Several files in one `upload` are one build**: they are published together, as
+one version of each architecture, or none of them is. (RPMs and debs are two
+repositories: a mix is one build of each.) The limit `max_upload_mib` is then
+for all of them together. Each answer names every package, its commit and its sha256, as sent
 (`upload_sha256`) and as served, signed (`sha256`).
 
 An environment can only be given a version that the one before it has served.
@@ -177,6 +198,7 @@ The other channels are beside it, e.g.
 | `POST /api/v1/channels/<name>/promote` `{"to", "arch"?, "version"?}` | promote (right `promote`) |
 | `GET /api/v1/channels/<name>/export/<env>/<arch>` | the export ([format](export-format.md)); not from Library |
 | `POST /api/v1/channels/<name>/deb/packages?sha256=&source_repo=&source_commit=[&build_id=]` | deb upload (right `upload`) |
+| `POST /api/v1/channels/<name>/builds?…`, `/deb/builds?…` | the same query, the body a tar of a build's packages and `sha256` that of the tar: one version, or none. The answer has `packages`, a list |
 | `GET /api/v1/channels/<name>/deb`, `/deb/packages/<env>/<arch>` | APT versions and packages |
 | `POST /api/v1/channels/<name>/deb/promote` | APT promotion (right `promote`) |
 | `GET /api/v1/channels/<name>/deb/export/<env>/<arch>` | signed APT export |

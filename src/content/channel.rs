@@ -6,7 +6,7 @@
 //! promotes a version to each later one (Test and then Prod, or stable).
 //! See docs/channels.md.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::signing::ChannelKey;
-use super::snapshot::{self, Member};
+use super::snapshot::{self, Cleanup, Member};
 use crate::config::{ChannelConfig, Config};
 use crate::db::models::*;
 
@@ -81,6 +81,7 @@ struct Channel {
     arches: Vec<ChannelArch>,
     /// In order; never empty. Uploads are published in the first.
     streams: Vec<Environment>,
+    keep_builds: Option<u32>,
 }
 
 impl Channel {
@@ -107,11 +108,66 @@ struct Environment {
     label: String,
 }
 
-/// What the uploader says about a package.
+/// A file as it was sent. It is removed when this is dropped.
+pub struct Incoming {
+    pub file: PathBuf,
+    /// Lowercase hex, already checked against the bytes.
+    pub sha256: String,
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.file);
+    }
+}
+
+/// Most packages one build may hold.
+const MAX_BUILD: usize = 4096;
+
+impl Incoming {
+    /// The packages of a build that was sent as one tar, beside it.
+    pub fn unpack(&self) -> Result<Vec<Incoming>> {
+        use std::io::{Read, Write};
+
+        let invalid = |e: std::io::Error| Error::Invalid(format!("not a tar of packages: {e}"));
+        let mut archive = tar::Archive::new(std::fs::File::open(&self.file)?);
+        let mut out = Vec::new();
+        for entry in archive.entries().map_err(invalid)? {
+            let mut entry = entry.map_err(invalid)?;
+            match entry.header().entry_type() {
+                tar::EntryType::Regular => {}
+                tar::EntryType::Directory => continue,
+                other => return Err(Error::Invalid(format!("a build is a tar of plain files, not {other:?}"))),
+            }
+            if out.len() == MAX_BUILD {
+                return Err(Error::Invalid(format!("a build may hold at most {MAX_BUILD} packages")));
+            }
+            // Its name says nothing that the package does not.
+            let mut package =
+                Incoming { file: self.file.with_file_name(format!("{}.part", Uuid::new_v4())), sha256: String::new() };
+            let mut file = std::fs::File::create(&package.file)?;
+            let mut hasher = Sha256::new();
+            let mut left = entry.size();
+            let mut buffer = vec![0; 1 << 16];
+            while left > 0 {
+                let n = entry.read(&mut buffer).map_err(invalid)?;
+                if n == 0 {
+                    return Err(Error::Invalid("the build's tar is cut short".into()));
+                }
+                hasher.update(&buffer[..n]);
+                file.write_all(&buffer[..n])?;
+                left = left.saturating_sub(n as u64);
+            }
+            package.sha256 = hex::encode(hasher.finalize());
+            out.push(package);
+        }
+        Ok(out)
+    }
+}
+
+/// What the uploader says about a build's packages.
 #[derive(Debug, Clone)]
 pub struct UploadMeta {
-    /// Lowercase hex of the file as sent, already checked against its bytes.
-    pub sha256: String,
     pub source_repo: String,
     pub source_commit: String,
     pub build_id: String,
@@ -139,11 +195,12 @@ pub struct PackageView {
     pub signing_key: String,
 }
 
+/// What an upload published: every package of it, in one version.
 #[derive(Debug, Serialize)]
-pub struct Uploaded {
-    /// False when this exact upload was already in every architecture.
+pub struct Uploaded<T> {
+    /// False when all of it was already in every architecture.
     pub created: bool,
-    pub package: PackageView,
+    pub packages: Vec<T>,
     /// Architecture → the version in the channel's first stream that holds it.
     pub library: BTreeMap<String, u32>,
 }
@@ -169,6 +226,8 @@ pub struct ArchView {
 #[derive(Debug, Serialize)]
 pub struct ChannelView {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_builds: Option<u32>,
     pub signing_key: String,
     pub environments: Vec<String>,
     pub arches: Vec<ArchView>,
@@ -225,15 +284,16 @@ struct Staged {
     dir: PathBuf,
 }
 
-/// Removes staged version directories unless the rows were committed.
-struct StagedGuard(Vec<PathBuf>);
-
-impl Drop for StagedGuard {
-    fn drop(&mut self) {
-        for dir in &self.0 {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
+/// A package of an upload on its way into the channel.
+struct Arrived<'a> {
+    incoming: &'a Incoming,
+    package: Package,
+    /// Indexes of the channel's architectures it goes to.
+    targets: Vec<usize>,
+    /// Those that do not hold it.
+    missing: Vec<usize>,
+    /// The package where it is held.
+    present: Option<(Package, PackageProvenance)>,
 }
 
 impl Channels {
@@ -316,6 +376,7 @@ impl Channels {
             anyhow::ensure!(!config.arches[..i].contains(arch), "architecture '{arch}' listed twice");
         }
         check_streams(&config.streams)?;
+        anyhow::ensure!(config.keep_builds != Some(0), "keep_builds is at least 1");
         let streams = config
             .streams
             .iter()
@@ -388,7 +449,7 @@ impl Channels {
         }
         rw.commit()?;
         tracing::info!("Channel '{}' ({}), key {}", config.name, config.arches.join(", "), key.fingerprint());
-        Ok(Channel { name: config.name.clone(), key, arches, streams })
+        Ok(Channel { name: config.name.clone(), key, arches, streams, keep_builds: config.keep_builds })
     }
 
     fn publish_first_versions(&self) -> Result<()> {
@@ -397,8 +458,8 @@ impl Channels {
             for arch in &channel.arches {
                 let view = self.view(&arch.cv_id)?;
                 if view.latest_version == 0 {
-                    let staged = self.stage(channel, arch, &view, None)?;
-                    let mut guard = StagedGuard(vec![staged.dir.clone()]);
+                    let staged = self.stage(channel, arch, &view, &[])?;
+                    let mut guard = Cleanup(vec![staged.dir.clone()]);
                     let rw = self.db.rw_transaction()?;
                     self.record(&rw, channel, arch, staged.version)?;
                     rw.commit()?;
@@ -414,6 +475,7 @@ impl Channels {
                     }
                 }
             }
+            self.tidy(channel);
         }
         Ok(())
     }
@@ -470,176 +532,216 @@ impl Channels {
 
     // ── Upload ──────────────────────────────────────────────────────
 
-    /// Sign the RPM at `file` and publish it to the first stream. A noarch package goes
-    /// to every architecture, in one step. A package is never replaced: the
-    /// same upload again changes nothing, other bytes under its name are refused.
-    pub fn upload(&self, channel: &str, file: &Path, meta: &UploadMeta) -> Result<Uploaded> {
+    /// Sign a build's RPMs and publish them to the first stream, as one version
+    /// of each architecture: all of them, or none. A noarch package goes to
+    /// every architecture. A package is never replaced: the same upload again
+    /// changes nothing, other bytes under its name are refused.
+    pub fn upload(&self, channel: &str, files: &[Incoming], meta: &UploadMeta) -> Result<Uploaded<PackageView>> {
         let channel = self.channel(channel)?;
         check_meta(meta)?;
-        let upload_size = std::fs::metadata(file)?.len();
-        let mut rpm = parse_rpm(file)?;
-        let mut package = describe(&rpm)?;
-        let targets: Vec<&ChannelArch> = channel
-            .arches
-            .iter()
-            .filter(|a| package.arch == "noarch" || a.arch == package.arch)
-            .collect();
-        if targets.is_empty() {
-            return Err(Error::Invalid(format!(
-                "architecture '{}' is not in channel '{}'",
-                package.arch, channel.name
-            )));
+        if files.is_empty() {
+            return Err(Error::Invalid("no packages in the build".into()));
+        }
+        let mut arrived: Vec<Arrived<'_>> = Vec::with_capacity(files.len());
+        let mut names = HashSet::new();
+        for incoming in files {
+            let package = describe(&parse_rpm(&incoming.file)?)?;
+            if !names.insert(package.filename()) {
+                return Err(Error::Invalid(format!("{} is in the build twice", package.filename())));
+            }
+            let targets: Vec<usize> = (0..channel.arches.len())
+                .filter(|i| package.arch == "noarch" || channel.arches[*i].arch == package.arch)
+                .collect();
+            if targets.is_empty() {
+                return Err(Error::Invalid(format!(
+                    "architecture '{}' is not in channel '{}'",
+                    package.arch, channel.name
+                )));
+            }
+            arrived.push(Arrived { incoming, package, targets, missing: Vec::new(), present: None });
+        }
+        for i in 0..channel.arches.len() {
+            let names = arrived.iter().filter(|a| a.targets.contains(&i)).map(|a| a.package.name.as_str());
+            check_kept(names, channel.keep_builds)?;
         }
 
         let _lock = self.lock();
-        let mut missing = Vec::new();
-        let mut present = None;
-        for target in &targets {
-            let held = self
-                .packages(&target.repo_id)?
-                .into_iter()
-                .find(|(p, _)| p.filename() == package.filename());
-            match held {
-                None => missing.push(*target),
-                Some((p, from)) if from.upload_sha256 == meta.sha256 && from.source_commit == meta.source_commit => {
-                    present = Some((p, from));
-                }
-                Some((_, from)) => {
-                    return Err(Error::Conflict(format!(
-                        "{} is already in '{}' for {}, from commit {} with sha256 {}: a package is never replaced, raise its release",
-                        package.filename(), channel.name, target.arch, from.source_commit, from.upload_sha256
-                    )));
-                }
+        for (i, arch) in channel.arches.iter().enumerate() {
+            let held: HashMap<String, (Package, PackageProvenance)> =
+                self.packages(&arch.repo_id)?.into_iter().map(|held| (held.0.filename(), held)).collect();
+            let r = self.db.r_transaction()?;
+            for a in arrived.iter_mut().filter(|a| a.targets.contains(&i)) {
+                let filename = a.package.filename();
+                let refused = match held.get(&filename) {
+                    Some((p, from))
+                        if from.upload_sha256 == a.incoming.sha256 && from.source_commit == meta.source_commit =>
+                    {
+                        a.present = Some((p.clone(), from.clone()));
+                        continue;
+                    }
+                    Some((_, from)) => format!(
+                        "is already in '{}' for {}, from commit {} with sha256 {}",
+                        channel.name, arch.arch, from.source_commit, from.upload_sha256
+                    ),
+                    None => {
+                        let key = RetiredPackage::key(&arch.repo_id, &filename);
+                        match r.get().primary::<RetiredPackage>(key)? {
+                            Some(old) => format!(
+                                "was in '{}' for {}, from commit {}, and was retired",
+                                channel.name, arch.arch, old.source_commit
+                            ),
+                            None => {
+                                a.missing.push(i);
+                                continue;
+                            }
+                        }
+                    }
+                };
+                return Err(Error::Conflict(format!(
+                    "{filename} {refused}: a package is never replaced, raise its release"
+                )));
             }
         }
 
-        if !missing.is_empty() {
-            let first = match &present {
+        let created = arrived.iter().any(|a| !a.missing.is_empty());
+        if created {
+            self.add(channel, &mut arrived, meta)?;
+            self.tidy(channel);
+        }
+        let mut library = BTreeMap::new();
+        for (i, arch) in channel.arches.iter().enumerate() {
+            if arrived.iter().any(|a| a.targets.contains(&i)) {
+                library.insert(arch.arch.clone(), self.view(&arch.cv_id)?.latest_version);
+            }
+        }
+        let packages = arrived
+            .iter()
+            .map(|a| a.present.as_ref().map(|(p, from)| package_view(p, from)))
+            .collect::<Option<Vec<_>>>()
+            .context("no architecture took a package")?;
+        Ok(Uploaded { created, packages, library })
+    }
+
+    /// Sign one RPM into a file of its own, and say so in its row.
+    fn sign(&self, channel: &Channel, incoming: &Incoming, package: &mut Package) -> Result<PathBuf> {
+        let mut rpm = parse_rpm(&incoming.file)?;
+        channel.key.sign_rpm(&mut rpm)?;
+        rpm.verify_signature(rpm::signature::pgp::Verifier::load_from_asc(channel.key.public_armored())?)
+            .context("checking the signature just made")?;
+        let mut signed = Vec::new();
+        rpm.write(&mut signed)?;
+        package.sha256 = hex::encode(Sha256::digest(&signed));
+        package.size = signed.len() as u64;
+        let path = self.data_dir.join("uploads").join(format!("{}.signed", Uuid::new_v4()));
+        snapshot::write_synced(&path, &signed)?;
+        Ok(path)
+    }
+
+    /// Put each package in the repositories that miss it and publish each
+    /// one's new version, in one transaction.
+    fn add(&self, channel: &Channel, arrived: &mut [Arrived<'_>], meta: &UploadMeta) -> Result<()> {
+        let mut signed = Cleanup::default();
+        let mut guard = Cleanup::default();
+        let mut added: Vec<Vec<(Package, PackageProvenance)>> = channel.arches.iter().map(|_| Vec::new()).collect();
+        for a in arrived.iter_mut().filter(|a| !a.missing.is_empty()) {
+            let source = match &a.present {
                 // An architecture was added to the channel since: the same signed file.
                 Some((p, _)) => {
-                    package.sha256 = p.sha256.clone();
-                    package.size = p.size;
+                    a.package.sha256 = p.sha256.clone();
+                    a.package.size = p.size;
                     self.repo_dir(&p.repo_id).join(&p.local_path)
                 }
                 None => {
-                    channel.key.sign_rpm(&mut rpm)?;
-                    rpm.verify_signature(rpm::signature::pgp::Verifier::load_from_asc(channel.key.public_armored())?)
-                        .context("checking the signature just made")?;
-                    let mut signed = Vec::new();
-                    rpm.write(&mut signed)?;
-                    package.sha256 = hex::encode(Sha256::digest(&signed));
-                    package.size = signed.len() as u64;
-                    let path = self.data_dir.join("uploads").join(format!("{}.signed", Uuid::new_v4()));
-                    snapshot::write_synced(&path, &signed)?;
+                    let path = self.sign(channel, a.incoming, &mut a.package)?;
+                    signed.0.push(path.clone());
                     path
                 }
             };
-            let added = self.add(channel, &missing, &package, &first, upload_size, meta);
-            if present.is_none() {
-                let _ = std::fs::remove_file(&first);
+            let upload_size = std::fs::metadata(&a.incoming.file)?.len();
+            for i in &a.missing {
+                let repo_id = &channel.arches[*i].repo_id;
+                let mut package = a.package.clone();
+                package.id = Uuid::new_v4().to_string();
+                package.repo_id = repo_id.clone();
+                package.download_size = package.size;
+                let dest = self.repo_dir(repo_id).join(&package.local_path);
+                let parent = dest.parent().context("a package path has a directory")?;
+                std::fs::create_dir_all(parent)?;
+                // What an interrupted upload left has no row, and is not linked to.
+                let _ = std::fs::remove_file(&dest);
+                snapshot::link_or_copy(&source, &dest)?;
+                guard.0.push(dest.clone());
+                snapshot::sync_dir(parent)?;
+                let provenance = PackageProvenance {
+                    id: package.id.clone(),
+                    repo_id: repo_id.clone(),
+                    source_repo: meta.source_repo.clone(),
+                    source_commit: meta.source_commit.clone(),
+                    build_id: meta.build_id.clone(),
+                    upload_sha256: a.incoming.sha256.clone(),
+                    upload_size,
+                    sha256: package.sha256.clone(),
+                    signing_key: channel.key.fingerprint().to_string(),
+                    uploaded_by: meta.uploaded_by.clone(),
+                    uploaded_at: package.created_at.clone(),
+                };
+                a.present = Some((package.clone(), provenance.clone()));
+                added[*i].push((package, provenance));
             }
-            present = Some(added?);
         }
 
-        let (package, from) = present.context("no architecture took the package")?;
-        let mut library = BTreeMap::new();
-        for target in &targets {
-            library.insert(target.arch.clone(), self.view(&target.cv_id)?.latest_version);
-        }
-        Ok(Uploaded { created: !missing.is_empty(), package: package_view(&package, &from), library })
-    }
-
-    /// Put the signed file in each target's repository and publish each one's
-    /// new version, in one transaction.
-    fn add(
-        &self,
-        channel: &Channel,
-        targets: &[&ChannelArch],
-        package: &Package,
-        signed: &Path,
-        upload_size: u64,
-        meta: &UploadMeta,
-    ) -> Result<(Package, PackageProvenance)> {
-        let mut guard = StagedGuard(Vec::new());
         let mut staged = Vec::new();
-        let mut last = None;
-        for target in targets {
-            let mut package = package.clone();
-            package.id = Uuid::new_v4().to_string();
-            package.repo_id = target.repo_id.clone();
-            package.download_size = package.size;
-            let repo_dir = self.repo_dir(&target.repo_id);
-            let dest = repo_dir.join(&package.local_path);
-            let parent = dest.parent().context("a package path has a directory")?;
-            std::fs::create_dir_all(parent)?;
-            // What an interrupted upload left has no row, and is not linked to.
-            let _ = std::fs::remove_file(&dest);
-            snapshot::link_or_copy(signed, &dest)?;
-            snapshot::sync_dir(parent)?;
-
+        for (target, packages) in channel.arches.iter().zip(added).filter(|(_, packages)| !packages.is_empty()) {
             let view = self.view(&target.cv_id)?;
-            let version = self.stage(channel, target, &view, Some(&package))?;
+            let version = self.stage(channel, target, &view, &packages)?;
             guard.0.push(version.dir.clone());
-            let provenance = PackageProvenance {
-                id: package.id.clone(),
-                repo_id: target.repo_id.clone(),
-                source_repo: meta.source_repo.clone(),
-                source_commit: meta.source_commit.clone(),
-                build_id: meta.build_id.clone(),
-                upload_sha256: meta.sha256.clone(),
-                upload_size,
-                sha256: package.sha256.clone(),
-                signing_key: channel.key.fingerprint().to_string(),
-                uploaded_by: meta.uploaded_by.clone(),
-                uploaded_at: package.created_at.clone(),
-            };
-            last = Some((package.clone(), provenance.clone()));
-            staged.push((*target, package, provenance, version));
+            staged.push((target, packages, version));
         }
 
         let rw = self.db.rw_transaction()?;
-        for (target, package, provenance, version) in staged {
+        for (target, packages, version) in staged {
             let old = rw
                 .get()
                 .primary::<Repository>(target.repo_id.clone())?
                 .context("the channel's repository is gone")?;
             let mut repo = old.clone();
-            repo.package_count += 1;
-            repo.downloaded_package_count += 1;
-            repo.total_size_bytes += package.size;
-            repo.downloaded_size_bytes += package.size;
+            for (package, provenance) in packages {
+                repo.package_count += 1;
+                repo.downloaded_package_count += 1;
+                repo.total_size_bytes += package.size;
+                repo.downloaded_size_bytes += package.size;
+                rw.insert(package)?;
+                rw.insert(provenance)?;
+            }
             rw.update(old, repo)?;
-            rw.insert(package)?;
-            rw.insert(provenance)?;
             self.record(&rw, channel, target, version.version)?;
         }
         rw.commit()?;
         guard.0.clear();
-        let (package, from) = last.context("no architecture to add to")?;
-        tracing::info!(
-            "Channel '{}': {} from {}@{} by '{}'",
-            channel.name, package.filename(), from.source_repo, from.source_commit, from.uploaded_by
-        );
-        Ok((package, from))
+        for a in arrived.iter().filter(|a| !a.missing.is_empty()) {
+            tracing::info!(
+                "Channel '{}': {} from {}@{} by '{}'",
+                channel.name, a.package.filename(), meta.source_repo, meta.source_commit, meta.uploaded_by
+            );
+        }
+        Ok(())
     }
 
     // ── Publish ─────────────────────────────────────────────────────
 
-    /// Build the next version of an architecture on disk, with `extra` beside
-    /// what its repository holds.
+    /// Build the next version of an architecture on disk: what its repository
+    /// holds and `extra`, as far as the channel keeps them.
     fn stage(
         &self,
         channel: &Channel,
         arch: &ChannelArch,
         view: &ContentView,
-        extra: Option<&Package>,
+        extra: &[(Package, PackageProvenance)],
     ) -> Result<Staged> {
         let held = self.packages(&arch.repo_id)?;
         let repo_dir = self.repo_dir(&arch.repo_id);
-        let members: Vec<Member> = held
-            .iter()
-            .map(|(p, _)| p)
-            .chain(extra)
+        let members: Vec<Member> = newest(held.iter().chain(extra).map(|(p, _)| p), channel.keep_builds)
+            .into_iter()
             .map(|p| Member {
                 source: repo_dir.join(&p.local_path),
                 href: p.local_path.clone(),
@@ -682,6 +784,128 @@ impl Channels {
         let serial = promotions!(rw, &arch.cv_id, &first.id)?.last().map_or(0, |p| p.serial) + 1;
         rw.insert(Promotion::new(&arch.cv_id, &first.id, serial, &version, STORMSTAR))?;
         rw.insert(version)?;
+        Ok(())
+    }
+
+    // ── Retention ───────────────────────────────────────────────────
+
+    /// Remove what the channel no longer keeps. The work before it is done
+    /// and stays done: a failure here is logged, and the next upload,
+    /// promotion or start tries again. The caller holds the lock.
+    fn tidy(&self, channel: &Channel) {
+        if let Err(e) = self.retire(channel).and_then(|()| self.remove_pending()) {
+            tracing::error!("Channel '{}': removing old builds: {e:?}", channel.name);
+        }
+    }
+
+    /// Drop the rows of the versions no stream serves or lately served, and of
+    /// the packages no remaining version holds.
+    fn retire(&self, channel: &Channel) -> Result<()> {
+        let Some(keep) = channel.keep_builds else { return Ok(()) };
+        for arch in &channel.arches {
+            let rw = self.db.rw_transaction()?;
+            // Every stream there are promotions into, configured now or not.
+            let history: Vec<Promotion> = rw
+                .scan()
+                .primary::<Promotion>()?
+                .start_with(format!("{}:", arch.cv_id))?
+                .collect::<std::result::Result<_, _>>()?;
+            let mut served: HashMap<&str, usize> = HashMap::new();
+            let mut kept = HashSet::new();
+            for promotion in history.iter().rev() {
+                let back = if promotion.env_id == channel.streams[0].id {
+                    SERVED_BACK.max(keep as usize)
+                } else {
+                    SERVED_BACK
+                };
+                let count = served.entry(&promotion.env_id).or_default();
+                *count += 1;
+                if *count <= back {
+                    kept.insert(promotion.version_id.clone());
+                }
+            }
+
+            let versions: Vec<ContentViewVersion> = rows!(rw, ContentViewVersion)?;
+            let (kept, dropped): (Vec<_>, Vec<_>) =
+                versions.into_iter().filter(|v| v.cv_id == arch.cv_id).partition(|v| kept.contains(&v.id));
+            if dropped.is_empty() {
+                continue;
+            }
+            let dirs: Vec<PathBuf> = kept.iter().map(|v| self.version_dir(&v.id)).collect();
+            // Without its files nobody can say what a version needs.
+            if let Some(gone) = dirs.iter().find(|d| !d.is_dir()) {
+                return Err(Error::Internal(anyhow::anyhow!("{} is missing", gone.display())));
+            }
+            let versions = dropped.len();
+            for version in dropped {
+                rw.insert(PendingRemoval { path: format!("cv_versions/{}", version.id) })?;
+                rw.remove(version)?;
+            }
+
+            let packages: Vec<Package> = rows!(rw, Package)?;
+            let (mut count, mut size, mut retired) = (0, 0, 0);
+            'packages: for package in packages.into_iter().filter(|p| p.repo_id == arch.repo_id) {
+                for dir in &dirs {
+                    if dir.join(&package.local_path).try_exists()? {
+                        count += 1;
+                        size += package.size;
+                        continue 'packages;
+                    }
+                }
+                let from = rw
+                    .get()
+                    .primary::<PackageProvenance>(package.id.clone())?
+                    .with_context(|| format!("{} has no provenance", package.nevra()))?;
+                rw.insert(RetiredPackage {
+                    id: RetiredPackage::key(&arch.repo_id, &package.filename()),
+                    source_commit: from.source_commit.clone(),
+                    upload_sha256: from.upload_sha256.clone(),
+                    retired_at: chrono::Utc::now().to_rfc3339(),
+                })?;
+                rw.insert(PendingRemoval { path: format!("repos/{}/{}", arch.repo_id, package.local_path) })?;
+                rw.remove(from)?;
+                rw.remove(package)?;
+                retired += 1;
+            }
+            let old = rw
+                .get()
+                .primary::<Repository>(arch.repo_id.clone())?
+                .context("the channel's repository is gone")?;
+            let mut repo = old.clone();
+            repo.package_count = count;
+            repo.downloaded_package_count = count;
+            repo.total_size_bytes = size;
+            repo.downloaded_size_bytes = size;
+            rw.update(old, repo)?;
+            rw.commit()?;
+            tracing::info!("Channel '{}': {} retired {versions} versions, {retired} packages", channel.name, arch.arch);
+        }
+        Ok(())
+    }
+
+    /// Remove the files whose rows are gone.
+    fn remove_pending(&self) -> Result<()> {
+        let pending: Vec<PendingRemoval> = {
+            let r = self.db.r_transaction()?;
+            rows!(r, PendingRemoval)?
+        };
+        for removal in &pending {
+            let path = self.data_dir.join(&removal.path);
+            let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            match removed {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(Error::Internal(anyhow::anyhow!("{}: {e}", path.display())));
+                }
+                _ => {}
+            }
+        }
+        if !pending.is_empty() {
+            let rw = self.db.rw_transaction()?;
+            for removal in pending {
+                rw.remove(removal)?;
+            }
+            rw.commit()?;
+        }
         Ok(())
     }
 
@@ -749,7 +973,9 @@ impl Channels {
             let row = rw
                 .get()
                 .primary::<ContentViewVersion>(chosen.version_id.clone())?
-                .context("the version's row is gone")?;
+                .ok_or_else(|| {
+                    Error::Conflict(format!("{} version {} is no longer kept", a.arch, chosen.version))
+                })?;
             rw.insert(Promotion::new(&a.cv_id, &target.id, serial, &row, by))?;
             out.push(Promoted {
                 arch: a.arch.clone(),
@@ -766,6 +992,7 @@ impl Channels {
                 channel.name, p.arch, p.version, p.environment, p.serial
             );
         }
+        self.tidy(channel);
         Ok(out)
     }
 
@@ -808,6 +1035,7 @@ impl Channels {
         }
         Ok(ChannelView {
             name: channel.name.clone(),
+            keep_builds: channel.keep_builds,
             signing_key: channel.key.fingerprint().to_string(),
             environments: channel.streams.iter().map(|e| e.label.clone()).collect(),
             arches,
@@ -973,6 +1201,38 @@ fn find_arch<'a>(channel: &'a Channel, arch: &str) -> Result<&'a ChannelArch> {
         .ok_or_else(|| Error::NotFound(format!("channel '{}' has no architecture '{arch}'", channel.name)))
 }
 
+/// The newest `keep` builds of each package, by upload.
+fn newest<'a>(packages: impl Iterator<Item = &'a Package>, keep: Option<u32>) -> Vec<&'a Package> {
+    let mut all: Vec<&Package> = packages.collect();
+    if let Some(keep) = keep {
+        let uploaded = |p: &Package| chrono::DateTime::parse_from_rfc3339(&p.created_at).ok();
+        all.sort_by_cached_key(|p| std::cmp::Reverse((uploaded(p), p.filename())));
+        let mut seen: HashMap<&str, u32> = HashMap::new();
+        all.retain(|p| {
+            let count = seen.entry(&p.name).or_default();
+            *count += 1;
+            *count <= keep
+        });
+        all.sort_by_cached_key(|p| p.filename());
+    }
+    all
+}
+
+/// Refuse a build with more versions of a package than its channel keeps:
+/// some of them would be gone at once.
+pub(crate) fn check_kept<'a>(names: impl Iterator<Item = &'a str>, keep: Option<u32>) -> Result<()> {
+    let Some(keep) = keep else { return Ok(()) };
+    let mut seen: HashMap<&str, u32> = HashMap::new();
+    for name in names {
+        let count = seen.entry(name).or_default();
+        *count += 1;
+        if *count > keep {
+            return Err(Error::Invalid(format!("more than {keep} of '{name}' in one build: the channel keeps {keep}")));
+        }
+    }
+    Ok(())
+}
+
 fn is_channel_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -1123,7 +1383,6 @@ mod tests {
 
     fn meta(commit: &str, repo: &str) -> UploadMeta {
         UploadMeta {
-            sha256: String::new(),
             source_repo: repo.into(),
             source_commit: commit.into(),
             build_id: String::new(),
@@ -1150,6 +1409,14 @@ mod tests {
         for bad in refused {
             assert!(check(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_build_fits_what_its_channel_keeps() {
+        let names = ["kernel", "module", "kernel"];
+        assert!(check_kept(names.into_iter(), None).is_ok());
+        assert!(check_kept(names.into_iter(), Some(2)).is_ok());
+        assert!(check_kept(names.into_iter(), Some(1)).is_err());
     }
 
     #[test]

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [v0.8.0] — 2026-12-23
+
+### Added
+- **A build is one version (#20)**: `POST …/builds` and `…/deb/builds` take a tar of packages and publish all of them as one version, or none
+- **Retention (#20)**: `keep_builds` on a channel keeps the newest builds of each package in its first stream and removes the versions and files no stream serves or lately served. `stormkernel`, `stormdesk` and `sqlair` keep 10; without it nothing is removed. A removed package's name cannot be used again
+
+### Changed
+- `stormstar channel upload` with several files sends them as one build and prints one answer for it, with `packages` as a list
+
 ## [v0.7.0] — 2026-12-23
 
 ### Added

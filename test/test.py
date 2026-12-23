@@ -90,7 +90,7 @@ class Server:
         for name in DEV_CHANNELS:
             config += [
                 "[[channels]]", f'name = "{name}"', 'arches = ["x86_64"]', 'streams = ["dev", "stable"]',
-                "key_bits = 2048",
+                "keep_builds = 1", "key_bits = 2048",
             ]
         for name, (right, digest) in hashes.items():
             config += ["[[tokens]]", f'name = "{name}"', f'sha256 = "{digest}"', f'can = ["{right}"]']
@@ -192,6 +192,8 @@ def test_upload_and_promote(s, state):
     s.upload(*(f"storm-demo-1.0.0-1.{a}.rpm" for a in ARCHES), "storm-demo-host-1.0.0-1.noarch.rpm")
     for arch in ARCHES:
         check(s.status(f"/channels/{CHANNEL}/prod/{arch}/repodata/repomd.xml") == 404, "prod before promotion")
+        library = json.loads(s.get(f"/api/v1/channels/{CHANNEL}"))
+        check(all(a["latest_version"] == 2 for a in library["arches"]), f"not one version for one build: {library}")
     s.promote("test")
     s.promote("prod")
     for arch in ARCHES:
@@ -229,6 +231,8 @@ def dnf_dev_and_stable(channel):
         s.upload("storm-demo-1.1.0-1.x86_64.rpm", channel=channel)
         dev.dnf("--refresh", "upgrade")
         check(dev.version_file()[0] == "1.1.0", dev.version_file())
+        held = json.loads(s.get(f"/api/v1/channels/{channel}/packages/dev/x86_64"))
+        check([p["version"] for p in held] == ["1.1.0"], f"dev keeps more than one build: {held}")
         stable = Root(s, "x86_64", "stable", channel)
         stable.dnf("install", "storm-demo")
         check(stable.version_file()[0] == "1.0.0", stable.version_file())
@@ -259,9 +263,9 @@ def dnf_upgrade(arch):
 def test_back_out(s, state):
     before = json.loads(s.get(f"/api/v1/channels/{CHANNEL}"))["arches"][0]
     prod = next(e for e in before["environments"] if e["environment"] == "prod")
-    check(prod["version"] == 5, before)
-    # Version 1 is empty, 2 and 3 are the two 1.0.0 uploads, 4 and 5 the 1.1.0 ones.
-    s.promote("prod", "--arch", "x86_64", "--version", 3)
+    check(prod["version"] == 3, before)
+    # Version 1 is empty, 2 is the 1.0.0 build and 3 the 1.1.0 one.
+    s.promote("prod", "--arch", "x86_64", "--version", 2)
     fresh = Root(s, "x86_64")
     fresh.dnf("install", "storm-demo")
     check(fresh.version_file() == ["1.0.0", "x86_64"], fresh.version_file())

@@ -654,3 +654,37 @@ impl Promotion {
         }
     }
 }
+
+// ── RetiredPackage ───────────────────────────────────────────────────
+
+/// A package that retention removed from a channel. Its name stays taken: a
+/// package is never replaced, also not after it is gone.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[native_model(id = 17, version = 1)]
+#[native_db]
+pub struct RetiredPackage {
+    #[primary_key]
+    pub id: String,              // "<repo_id>:<file name>"
+    pub source_commit: String,
+    pub upload_sha256: String,
+    pub retired_at: String,
+}
+
+impl RetiredPackage {
+    pub fn key(repo_id: &str, filename: &str) -> String {
+        format!("{repo_id}:{filename}")
+    }
+}
+
+// ── PendingRemoval ───────────────────────────────────────────────────
+
+/// A file or directory whose rows are gone and which is still to be removed.
+/// Written in the transaction that drops the rows, so a crash leaves no
+/// forgotten files.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[native_model(id = 18, version = 1)]
+#[native_db]
+pub struct PendingRemoval {
+    #[primary_key]
+    pub path: String,            // under the data directory
+}

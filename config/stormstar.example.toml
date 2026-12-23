@@ -23,7 +23,7 @@ log_level = "info"
 # (default: the request's own Host header)
 # public_url = "http://stormstar.example:8585"
 
-# Largest RPM an upload may be, in MiB
+# Largest upload, in MiB: a package, or a build's packages together
 # max_upload_mib = 1024
 
 # A channel of our own packages (docs/channels.md)
@@ -31,6 +31,7 @@ log_level = "info"
 # name = "storm-rust"
 # arches = ["x86_64", "aarch64"]
 # streams = ["library", "test", "prod"]                # in order; uploads go to the first
+# keep_builds = 10                                     # builds of each package the first stream keeps; default: all
 # signing_key_file = "/etc/stormstar/storm-rust.asc"   # default: made in data_dir/keys
 # key_bits = 4096                                      # of a key made here
 

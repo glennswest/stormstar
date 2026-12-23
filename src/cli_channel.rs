@@ -37,7 +37,7 @@ enum ChannelAction {
         #[arg(long, value_enum, default_value_t = Format::Rpm)]
         format: Format,
     },
-    /// Publish RPMs or debs to the channel's first stream (library, dev); RPMs are signed, debs get signed APT metadata
+    /// Publish a build's RPMs or debs to the channel's first stream (library, dev), as one version, all or none; RPMs are signed, debs get signed APT metadata
     Upload {
         name: String,
         #[arg(required = true)]
@@ -91,29 +91,33 @@ pub async fn handle(config: &Config, args: ChannelArgs) -> Result<()> {
             print(&api.get(&path).await?.json().await?)
         }
         ChannelAction::Upload { name, files, source_repo, source_commit, build_id } => {
-            for file in &files {
-                let data = tokio::fs::read(file).await.with_context(|| file.display().to_string())?;
+            let (debs, rpms): (Vec<_>, Vec<_>) =
+                files.iter().partition(|f| f.extension().is_some_and(|ext| ext == "deb"));
+            for (files, prefix, media) in [
+                (rpms, "", "application/x-rpm"),
+                (debs, "deb/", "application/vnd.debian.binary-package"),
+            ] {
+                let (route, media, data) = match files.as_slice() {
+                    [] => continue,
+                    [file] => {
+                        let data = tokio::fs::read(file).await.with_context(|| file.display().to_string())?;
+                        ("packages", media, data)
+                    }
+                    files => ("builds", "application/x-tar", bundle(files)?),
+                };
                 let sha256 = hex::encode(Sha256::digest(&data));
-                let is_deb = file.extension().is_some_and(|ext| ext == "deb");
-                let path = if is_deb { format!("channels/{name}/deb/packages") } else { format!("channels/{name}/packages") };
                 let request = api
                     .http
-                    .post(api.path(&path))
+                    .post(api.path(&format!("channels/{name}/{prefix}{route}")))
                     .query(&[
                         ("sha256", sha256.as_str()),
                         ("source_repo", &source_repo),
                         ("source_commit", &source_commit),
                         ("build_id", &build_id),
                     ])
-                    .header("content-type", if is_deb { "application/vnd.debian.binary-package" } else { "application/x-rpm" })
+                    .header("content-type", media)
                     .body(data);
-                let answer: Value = api
-                    .send(request, true)
-                    .await
-                    .with_context(|| file.display().to_string())?
-                    .json()
-                    .await?;
-                print(&answer)?;
+                print(&api.send(request, true).await?.json().await?)?;
             }
             Ok(())
         }
@@ -205,6 +209,16 @@ impl Api {
         }
         Ok(response)
     }
+}
+
+/// A build's packages as one tar.
+fn bundle(files: &[&PathBuf]) -> Result<Vec<u8>> {
+    let mut tar = tar::Builder::new(Vec::new());
+    for file in files {
+        let name = file.file_name().with_context(|| format!("{} is not a file", file.display()))?;
+        tar.append_path_with_name(file, name).with_context(|| file.display().to_string())?;
+    }
+    Ok(tar.into_inner()?)
 }
 
 /// Whole or not at all: an export cut short must not look like one.

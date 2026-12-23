@@ -36,7 +36,7 @@ pub struct Config {
     #[serde(default)]
     pub tokens: Vec<TokenConfig>,
 
-    /// Largest RPM or deb an upload may be, in MiB.
+    /// Largest upload, in MiB: a package, or a build's packages together.
     #[serde(default = "default_max_upload_mib")]
     pub max_upload_mib: u64,
 }
@@ -63,6 +63,10 @@ pub struct ChannelConfig {
     /// one before it.
     #[serde(default = "default_streams")]
     pub streams: Vec<String>,
+    /// Builds of each package the first stream keeps, by upload; older ones are
+    /// removed once no stream serves them. Default: every one.
+    #[serde(default)]
+    pub keep_builds: Option<u32>,
     /// The channel's armored OpenPGP secret key. Default:
     /// `<data_dir>/keys/<name>.asc`, made on the first start.
     #[serde(default)]

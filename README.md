@@ -4,7 +4,7 @@ Lightweight RPM and APT content management for edge deployments. Single static R
 
 ## Features
 
-- **Channels of our own packages**: authenticated RPM and deb upload with source commit and sha256, signed repository metadata, Library → Test → Prod or `dev` → `stable` streams for each channel, and signed exports for the public upstream ([docs/channels.md](docs/channels.md), [export format](docs/export-format.md))
+- **Channels of our own packages**: authenticated RPM and deb upload with source commit and sha256, signed repository metadata, Library → Test → Prod or `dev` → `stable` streams for each channel, a build's packages published as one version, old development builds removed, and signed exports for the public upstream ([docs/channels.md](docs/channels.md), [export format](docs/export-format.md))
 - **RPM repository sync** from upstream mirrors (repomd.xml, primary.xml.gz, updateinfo.xml)
 - **APT (Deb) repository sync** from upstream mirrors (Release, Packages.gz per component/arch)
 - Standalone errata sync — re-fetch errata across all synced RPM repos independently
@@ -61,7 +61,7 @@ forge1's apiserver.
 │  registration · inventory · activation keys          │
 ├─────────────────────────────────────────────────────┤
 │              Embedded Database (native_db/redb)      │
-│  16 models · zero external dependencies              │
+│  18 models · zero external dependencies              │
 └─────────────────────────────────────────────────────┘
 ```
 
@@ -124,7 +124,7 @@ stormstar key create --org-id <id> --name "dev-key" --env <env-id> --cv <cv-id>
 ```bash
 stormstar token --name ci --can upload > ci.token
 stormstar channel --url https://stormstar.example:8443 --token-file ci.token \
-  upload storm-rust pkg.rpm --source-repo owner/name --source-commit <full commit>
+  upload storm-rust a.rpm b.rpm --source-repo owner/name --source-commit <full commit>
 stormstar channel promote storm-rust --to test
 stormstar channel export storm-rust prod x86_64 --out storm-rust.tar
 ```

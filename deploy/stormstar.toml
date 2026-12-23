@@ -11,21 +11,25 @@ name = "storm-rust"
 arches = ["x86_64", "aarch64"]
 
 # What is under development, for yum on the lab's machines (#19): every passing
-# build is in `dev` at once, `stable` moves on a promotion.
+# build is in `dev` at once, which keeps the newest ten of each package;
+# `stable` moves on a promotion.
 [[channels]]
 name = "stormkernel"
 arches = ["x86_64"]
 streams = ["dev", "stable"]
+keep_builds = 10
 
 [[channels]]
 name = "stormdesk"
 arches = ["x86_64"]
 streams = ["dev", "stable"]
+keep_builds = 10
 
 [[channels]]
 name = "sqlair"
 arches = ["x86_64"]
 streams = ["dev", "stable"]
+keep_builds = 10
 
 # Who may upload and promote: `stormstar token --name ci --can upload` prints a
 # token and its stanza. Only the hash belongs here.
