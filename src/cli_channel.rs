@@ -17,7 +17,7 @@ pub struct ChannelArgs {
     /// The server, e.g. https://stormstar.example:8443 (default: the configured listen address)
     #[arg(long, env = "STORMSTAR_URL", global = true)]
     url: Option<String>,
-    /// File holding the bearer token, for upload and promote
+    /// File holding the bearer token, for upload, groups and promote
     #[arg(long, env = "STORMSTAR_TOKEN_FILE", global = true)]
     token_file: Option<PathBuf>,
     /// PEM certificate of the authority that signed the server's
@@ -51,6 +51,17 @@ enum ChannelAction {
         /// The build that made them
         #[arg(long, default_value = "")]
         build_id: String,
+    },
+    /// Replace the channel's package groups (`dnf install @group`) with those of a comps.xml, as a new version in its first stream
+    Groups {
+        name: String,
+        comps: PathBuf,
+        /// Repository the file is from, e.g. owner/name
+        #[arg(long)]
+        source_repo: String,
+        /// The full commit it is from
+        #[arg(long)]
+        source_commit: String,
     },
     /// Move a later stream (test, prod, stable) to a version the one before it has served
     Promote {
@@ -120,6 +131,21 @@ pub async fn handle(config: &Config, args: ChannelArgs) -> Result<()> {
                 print(&api.send(request, true).await?.json().await?)?;
             }
             Ok(())
+        }
+        ChannelAction::Groups { name, comps, source_repo, source_commit } => {
+            let data = tokio::fs::read(&comps).await.with_context(|| comps.display().to_string())?;
+            let sha256 = hex::encode(Sha256::digest(&data));
+            let request = api
+                .http
+                .post(api.path(&format!("channels/{name}/groups")))
+                .query(&[
+                    ("sha256", sha256.as_str()),
+                    ("source_repo", &source_repo),
+                    ("source_commit", &source_commit),
+                ])
+                .header("content-type", "application/xml")
+                .body(data);
+            print(&api.send(request, true).await?.json().await?)
         }
         ChannelAction::Promote { name, to, arch, version, format } => {
             let body = json!({ "to": to, "arch": arch, "version": version });

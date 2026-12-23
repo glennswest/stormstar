@@ -23,17 +23,17 @@ pub struct Member {
     pub file_time: i64,
 }
 
-/// Build the repository in `dir`, which must not exist. Nothing of it is left
-/// behind on an error.
-pub fn build(dir: &Path, members: &[Member], key: &ChannelKey, revision: i64) -> Result<()> {
-    let result = build_in(dir, members, key, revision);
+/// Build the repository in `dir`, which must not exist, with the package
+/// groups of `comps`. Nothing of it is left behind on an error.
+pub fn build(dir: &Path, members: &[Member], comps: Option<&str>, key: &ChannelKey, revision: i64) -> Result<()> {
+    let result = build_in(dir, members, comps, key, revision);
     if result.is_err() {
         let _ = std::fs::remove_dir_all(dir);
     }
     result
 }
 
-fn build_in(dir: &Path, members: &[Member], key: &ChannelKey, revision: i64) -> Result<()> {
+fn build_in(dir: &Path, members: &[Member], comps: Option<&str>, key: &ChannelKey, revision: i64) -> Result<()> {
     std::fs::create_dir(dir).with_context(|| format!("creating {}", dir.display()))?;
     let repodata = dir.join("repodata");
     std::fs::create_dir(&repodata)?;
@@ -62,7 +62,8 @@ fn build_in(dir: &Path, members: &[Member], key: &ChannelKey, revision: i64) -> 
             file_time: m.file_time,
         })
         .collect();
-    let files = rpmmd::render(&entries)?;
+    let mut files = rpmmd::render(&entries)?;
+    files.extend(comps.map(rpmmd::groups));
     for file in &files {
         write_synced(&repodata.join(&file.name), &file.data)?;
     }

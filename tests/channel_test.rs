@@ -47,6 +47,7 @@ impl Server {
                 TokenConfig {
                     channels: vec!["stormkernel".into()],
                     source_repos: vec!["glennswest/stormkernel*".into()],
+                    can: vec![Right::Upload, Right::Groups],
                     ..token("stormkernel", kernel_hash, Right::Upload)
                 },
             ],
@@ -157,7 +158,8 @@ impl Server {
         assert!(signing::verify_detached(&text(&key), &text(&signature), &changed).is_err());
 
         let entries = repodata::parse_repomd(&text(&repomd)).unwrap();
-        assert_eq!(entries.iter().map(|e| e.data_type.as_str()).collect::<Vec<_>>(), ["primary", "filelists", "other"]);
+        let kinds: Vec<&str> = entries.iter().map(|e| e.data_type.as_str()).filter(|k| *k != "group").collect();
+        assert_eq!(kinds, ["primary", "filelists", "other"]);
         let mut primary = Vec::new();
         for entry in &entries {
             let data = self.ok(&format!("{root}/{}", entry.location)).await;
@@ -167,6 +169,22 @@ impl Server {
             }
         }
         primary
+    }
+
+    /// The comps file a kernel stream serves.
+    async fn comps(&self, env: &str) -> Option<Vec<u8>> {
+        let root = format!("/channels/stormkernel/{env}/x86_64");
+        let repomd = String::from_utf8(self.ok(&format!("{root}/repodata/repomd.xml")).await).unwrap();
+        let entries = repodata::parse_repomd(&repomd).unwrap();
+        let group = entries.iter().find(|e| e.data_type == "group")?;
+        let comps = self.ok(&format!("{root}/{}", group.location)).await;
+        assert!(repomd.contains(&format!(">{}</checksum>", sha(&comps))), "{repomd}");
+        Some(comps)
+    }
+
+    async fn set_groups(&self, token: &str, comps: &str) -> (StatusCode, Value) {
+        let query = format!("sha256={}&source_repo=glennswest/stormkernel&source_commit={COMMIT}", sha(comps.as_bytes()));
+        self.post(token, &format!("stormkernel/groups?{query}"), comps.as_bytes().to_vec()).await
     }
 }
 
@@ -501,6 +519,47 @@ async fn old_builds_go_and_what_stable_serves_stays() {
 }
 
 #[tokio::test]
+async fn groups_are_part_of_a_version() {
+    let mut s = Server::start();
+    let comps = |package: &str| {
+        format!("<comps><group><id>kernel</id><name>Kernel</name><packagelist><packagereq>{package}</packagereq></packagelist></group></comps>")
+    };
+    let promote = || json!({ "to": "stable" }).to_string().into_bytes();
+    s.upload_kernel(&rpm("stormkernel", "1.0", "x86_64"), "glennswest/stormkernel").await;
+    assert_eq!(s.comps("dev").await, None);
+
+    let first = comps("stormkernel");
+    assert_eq!(s.set_groups(&s.uploader, &first).await.0, StatusCode::FORBIDDEN, "the right to upload is not enough");
+    let before = (s.files(), s.json("/api/v1/channels/stormkernel").await);
+    assert_eq!(s.set_groups(&s.kernel_uploader, "<comps><group/></comps>").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!((s.files(), s.json("/api/v1/channels/stormkernel").await), before);
+
+    let (status, answer) = s.set_groups(&s.kernel_uploader, &first).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!((&answer["library"], &answer["not_in_channel"]), (&json!({ "x86_64": 3 }), &json!([])));
+    assert_eq!(answer["groups"][0]["id"], "kernel");
+    let (status, again) = s.set_groups(&s.kernel_uploader, &first).await;
+    assert_eq!((status, &again["library"]), (StatusCode::OK, &json!({ "x86_64": 3 })));
+    assert_eq!(s.comps("dev").await.as_deref(), Some(first.as_bytes()));
+    assert_eq!(s.json("/api/v1/channels/stormkernel").await["groups"]["source_commit"], COMMIT);
+    assert_eq!(s.repository_of("stormkernel", "dev", "x86_64").await.len(), 1);
+    s.post(&s.promoter, "stormkernel/promote", promote()).await;
+
+    // They stay over a restart and the next build, and move with a promotion.
+    s.app = Router::new(); // closes the database
+    s.app = stormstar::server::app(s.config.clone()).unwrap();
+    s.upload_kernel(&rpm("stormkernel", "2.0", "x86_64"), "glennswest/stormkernel").await;
+    assert_eq!(s.comps("dev").await.as_deref(), Some(first.as_bytes()));
+    let second = comps("glibc");
+    let (_, answer) = s.set_groups(&s.kernel_uploader, &second).await;
+    assert_eq!(answer["not_in_channel"], json!(["glibc"]));
+    assert_eq!(s.comps("dev").await.as_deref(), Some(second.as_bytes()));
+    assert_eq!(s.comps("stable").await.as_deref(), Some(first.as_bytes()));
+    s.post(&s.promoter, "stormkernel/promote", promote()).await;
+    assert_eq!(s.comps("stable").await.as_deref(), Some(second.as_bytes()));
+}
+
+#[tokio::test]
 async fn a_project_token_is_held_to_its_channel_and_sources() {
     let s = Server::start();
     let package = rpm("demo", "1.0", "x86_64");
@@ -530,7 +589,7 @@ fn the_shipped_configuration_opens_its_channels() {
     for c in &mut config.channels {
         c.key_bits = 2048;
     }
-    for name in ["stormkernel", "stormdesk", "sqlair"] {
+    for name in ["stormkernel", "stormdesk", "sqlair", "lite"] {
         let c = config.channels.iter().find(|c| c.name == name).unwrap();
         assert_eq!((c.arches.clone(), c.streams.clone()), (vec!["x86_64".to_string()], vec!["dev".to_string(), "stable".to_string()]));
     }

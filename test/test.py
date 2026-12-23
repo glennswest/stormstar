@@ -29,7 +29,7 @@ RPMS = pathlib.Path(os.environ.get("STORMSTAR_RPMS", "/rpms"))
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 ARCHES = ("x86_64", "aarch64")
 CHANNEL = "storm-rust"
-DEV_CHANNELS = ("stormkernel", "stormdesk", "sqlair")
+DEV_CHANNELS = ("stormkernel", "stormdesk", "sqlair", "lite")
 
 
 class Infrastructure(Exception):
@@ -62,7 +62,7 @@ class Server:
         self.process = None
         self.tokens = {}
         hashes = {}
-        for name, right in (("ci", "upload"), ("release", "promote")):
+        for name, right in (("ci", "upload,groups"), ("release", "promote")):
             done = subprocess.run(
                 [STORMSTAR, "token", "--name", name, "--can", right], capture_output=True, text=True, check=True
             )
@@ -93,7 +93,7 @@ class Server:
                 "keep_builds = 1", "key_bits = 2048",
             ]
         for name, (right, digest) in hashes.items():
-            config += ["[[tokens]]", f'name = "{name}"', f'sha256 = "{digest}"', f'can = ["{right}"]']
+            config += ["[[tokens]]", f'name = "{name}"', f'sha256 = "{digest}"', f"can = {json.dumps(right.split(','))}"]
         self.config = work / "stormstar.toml"
         self.config.write_text("\n".join(config) + "\n")
 
@@ -241,6 +241,41 @@ def dnf_dev_and_stable(channel):
     return test
 
 
+def dnf_groups(channel):
+    """A group installs into an empty root, as an image is composed. Runs after
+    dnf_dev_and_stable: dev has storm-demo 1.1.0, stable 1.0.0."""
+
+    def test(s, state):
+        comps = s.work / f"{channel}-comps.xml"
+        comps.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n<comps>\n  <group>\n    <id>lite-core</id>\n'
+            "    <name>Core</name>\n    <description>What boots</description>\n    <default>true</default>\n"
+            "    <uservisible>true</uservisible>\n    <packagelist>\n"
+            '      <packagereq type="mandatory">storm-demo</packagereq>\n'
+            '      <packagereq type="mandatory">storm-demo-host</packagereq>\n'
+            "    </packagelist>\n  </group>\n</comps>\n"
+        )
+        source = ("--source-repo", "glennswest/stormstar", "--source-commit", COMMIT)
+        answer = json.loads(s.cli("groups", channel, comps, *source, token="ci").stdout)
+        check(answer["not_in_channel"] == ["storm-demo-host"], answer)
+        # A build after it keeps the groups.
+        s.upload("storm-demo-host-1.0.0-1.noarch.rpm", channel=channel)
+        dev = Root(s, "x86_64", "dev", channel)
+        dev.dnf("install", "@lite-core")
+        for name in ("storm-demo", "storm-demo-host"):
+            found = dev.installed(name)
+            check(found and fingerprint(s, channel)[-16:] in found, f"{name}: {found}")
+        stable = Root(s, "x86_64", "stable", channel)
+        stable.dnf("install", "@lite-core", ok=False)
+        check(stable.installed("storm-demo") is None, "a group reached stable without a promotion")
+        s.promote("stable", channel=channel)
+        stable.dnf("--refresh", "install", "@lite-core")
+        check(stable.version_file()[0] == "1.1.0" and stable.installed("storm-demo-host"), "not the group's packages")
+
+    test.__name__ = f"dnf_groups_{channel}"
+    return test
+
+
 # ── medium ──────────────────────────────────────────────────────────
 
 
@@ -374,7 +409,8 @@ def test_waves(s, state):
     check(last[2] <= warm[2] + 8, f"open files grew from {warm[2]} to {last[2]}")
 
 
-SHORT = [test_upload_and_promote, *(dnf_install(a) for a in ARCHES), *(dnf_dev_and_stable(c) for c in DEV_CHANNELS)]
+SHORT = [test_upload_and_promote, *(dnf_install(a) for a in ARCHES), *(dnf_dev_and_stable(c) for c in DEV_CHANNELS),
+         *(dnf_groups(c) for c in ("stormkernel", "lite"))]
 MEDIUM = SHORT + [
     *(dnf_upgrade(a) for a in ARCHES),
     test_back_out,

@@ -82,6 +82,8 @@ pub struct ChannelConfig {
 pub enum Right {
     Upload,
     Promote,
+    /// Replace a channel's package groups.
+    Groups,
 }
 
 /// An API token. Only its hash is configured; `stormstar token` makes both.

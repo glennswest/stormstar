@@ -9,6 +9,7 @@ pub mod lifecycle;
 pub mod serve;
 pub mod download;
 pub mod channel;
+pub mod comps;
 pub mod apt_channel;
 pub mod rpmmd;
 pub mod signing;

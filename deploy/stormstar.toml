@@ -31,6 +31,13 @@ arches = ["x86_64"]
 streams = ["dev", "stable"]
 keep_builds = 10
 
+# StormCOS Lite's userspace; with stormkernel, what its images are composed from.
+[[channels]]
+name = "lite"
+arches = ["x86_64"]
+streams = ["dev", "stable"]
+keep_builds = 10
+
 # Who may upload and promote: `stormstar token --name ci --can upload` prints a
 # token and its stanza. Only the hash belongs here.
 # [[tokens]]

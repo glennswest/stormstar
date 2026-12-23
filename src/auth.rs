@@ -37,18 +37,24 @@ impl Tokens {
         Ok(Self(tokens))
     }
 
-    /// The name of the token a request carries, when it may upload packages
-    /// built from `source_repo` to `channel`: a project's token cannot say
-    /// that its package came from another project.
-    pub fn check_upload(&self, headers: &HeaderMap, channel: &str, source_repo: &str) -> Result<String, AppError> {
-        let token = self.authorize(headers, Right::Upload, channel)?;
+    /// The name of the token a request carries, when it holds `right` on
+    /// `channel` for what is built from `source_repo`: a project's token
+    /// cannot say that its package came from another project.
+    pub fn check_source(
+        &self,
+        headers: &HeaderMap,
+        right: Right,
+        channel: &str,
+        source_repo: &str,
+    ) -> Result<String, AppError> {
+        let token = self.authorize(headers, right, channel)?;
         let admits = |allowed: &String| match allowed.strip_suffix('*') {
             Some(start) => source_repo.starts_with(start),
             None => source_repo == allowed,
         };
         if !token.source_repos.is_empty() && !token.source_repos.iter().any(admits) {
             return Err(AppError::forbidden(format!(
-                "token '{}' may not upload packages built from '{source_repo}'",
+                "token '{}' may not upload what is built from '{source_repo}'",
                 token.name
             )));
         }
@@ -90,6 +96,7 @@ impl Tokens {
                 match right {
                     Right::Upload => "upload",
                     Right::Promote => "promote",
+                    Right::Groups => "set the groups",
                 }
             )));
         }
@@ -164,7 +171,7 @@ mod tests {
         }])
         .unwrap();
         let status = |channel, repo| {
-            tokens.check_upload(&bearer(&token), channel, repo).map_err(|e| e.status.as_u16())
+            tokens.check_source(&bearer(&token), Right::Upload, channel, repo).map_err(|e| e.status.as_u16())
         };
         for repo in ["glennswest/stormkernel", "glennswest/stormkernel-net", "glennswest/tools"] {
             assert_eq!(status("stormkernel", repo), Ok("stormkernel".to_string()), "{repo}");

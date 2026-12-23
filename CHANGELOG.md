@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [v0.9.0] — 2026-12-23
+
+### Added
+- **Package groups (#19)**: `stormstar channel groups` and `POST …/groups` publish a comps file as part of a channel's versions, so `dnf install @group` and `--installroot` with a group work from a channel. A token needs the new right `groups`
+- **Channel `lite` (#19)**: StormCOS Lite's userspace packages, x86_64, `dev` and `stable`, ten builds kept. `deploy/forge1.py` takes upload tokens for `stormcos-lite`, `stormshell-admin`, `tinycloudinit`, `hwutils` and `stormdnf`; `stormcos-lite` and `stormkernel` may set their channel's groups
+- The dnf suite composes an empty root from a group of `stormkernel` and of `lite`
+
+### Changed
+- `deploy/forge1.py`: the liveness probe waits 240 s, for the keys of five channels
+
 ## [v0.8.0] — 2026-12-23
 
 ### Added

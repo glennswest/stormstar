@@ -29,6 +29,7 @@ upload → Library → Test → Prod → export → stormchannel (the public ups
 | `stormkernel` | the kernel and its signed modules | x86_64 | `dev` → `stable` |
 | `stormdesk` | the desktop and its apps | x86_64 | `dev` → `stable` |
 | `sqlair` | SQLAir's library, CLI and tools | x86_64 | `dev` → `stable` |
+| `lite` | StormCOS Lite's userspace: SSH, cloud-init, hwutils, stormdnf | x86_64 | `dev` → `stable` |
 
 They are configured in [deploy/stormstar.toml](../deploy/stormstar.toml), which
 the image and the forge1 pod both use. A channel's **streams** are its
@@ -40,7 +41,7 @@ channel cannot be changed once the channel exists: the start is refused.
 
 ### What is kept
 
-`keep_builds = K` on a channel (the three development channels: 10) bounds
+`keep_builds = K` on a channel (the development channels: 10) bounds
 what its first stream holds. A new version there has the newest K uploads of
 each package name. The versions kept are the first stream's last K (at least
 4) and the last 4 of each later stream, so a version `stable` serves, or could
@@ -53,6 +54,9 @@ remaining version holds.
   409, as for a package still there.
 - A name that carries the version (`kernel-7.4.0`) is a new package each time,
   and is never removed. Put the version in the version field.
+- **A pinned version can go.** An image manifest that names an exact version finds
+  it only while a kept version holds it. Pin what `stable` serves, and move the
+  pins with it; an image that must be rebuilt later needs its own copy of its RPMs.
 - Without `keep_builds`, as in `storm-rust`, nothing is ever removed.
 
 ## Set it up
@@ -136,6 +140,43 @@ curl --fail-with-body -H @auth-header --data-binary @ktest-host.rpm \
   "$STORMSTAR_URL/api/v1/channels/storm-rust/packages?sha256=$(sha256sum ktest-host.rpm | cut -d' ' -f1)&source_repo=glennswest/ktest&source_commit=$(git rev-parse HEAD)"
 ```
 
+## Package groups
+
+A channel's repositories carry its groups, as Fedora's comps, so `dnf install
+@lite-core` and `--installroot` with a group work from the channel alone:
+
+```bash
+stormstar channel groups lite comps.xml \
+  --source-repo glennswest/stormcos-lite --source-commit "$(git rev-parse HEAD)"
+```
+
+```xml
+<comps>
+  <group>
+    <id>lite-core</id>
+    <name>Lite core</name>
+    <description>Boots to a shell</description>
+    <default>true</default>
+    <uservisible>true</uservisible>
+    <packagelist>
+      <packagereq type="mandatory">lite-init</packagereq>
+    </packagelist>
+  </group>
+</comps>
+```
+
+- The file is the whole channel's and replaces the one before; `<comps/>` clears
+  it. It is published at once as a new version in the first stream, stays in
+  every version after it, and reaches `stable` with a promotion, together with
+  the packages of that version. Upload the packages first, then the groups.
+- It needs the right `groups`, apart from `upload`: several projects fill
+  `lite`, one of them says what its groups are.
+- It is served byte for byte, under the signed `repomd.xml`. A file that is not
+  comps, or has a group without an id, an id twice or an unknown `packagereq`
+  type, is refused with 400.
+- A group may name a package of another repository (Fedora's glibc). The answer
+  lists those in `not_in_channel`: check it for spelling mistakes.
+
 ## Install from it
 
 ```bash
@@ -148,7 +189,7 @@ are both checked against the channel's key. dnf shows the key's fingerprint the
 first time: compare it with `signing_key` in `stormstar channel list`.
 `test.repo` and `library.repo` follow the earlier environments.
 
-For `stormkernel`, `stormdesk` and `sqlair` the files are `dev.repo` (the
+For `stormkernel`, `stormdesk`, `sqlair` and `lite` the files are `dev.repo` (the
 repository id `stormkernel-dev`) and `stable.repo` (`stormkernel`):
 
 ```bash
@@ -185,8 +226,11 @@ The other channels are beside it, e.g.
 
 `deploy/forge1.py` takes an upload token for each project that publishes
 (`--upload-token stormkernel=FILE`, and the same for `stormdesk`, `sqlair` and
-`stormcentral-build`, which is `storm-rust`'s) and one promotion token,
-`stormstar-release`, for all four channels. It writes only their hashes.
+`stormcentral-build`, which is `storm-rust`'s; for `lite`: `stormcos-lite`,
+`stormshell-admin`, `tinycloudinit`, `hwutils` and `stormdnf`) and one promotion
+token, `stormstar-release`, for every channel. `stormkernel`'s and
+`stormcos-lite`'s may also set their channel's groups. A project can be added
+later: run it again with all the tokens. It writes only their hashes.
 
 ## API
 
@@ -199,6 +243,7 @@ The other channels are beside it, e.g.
 | `GET /api/v1/channels/<name>/export/<env>/<arch>` | the export ([format](export-format.md)); not from Library |
 | `POST /api/v1/channels/<name>/deb/packages?sha256=&source_repo=&source_commit=[&build_id=]` | deb upload (right `upload`) |
 | `POST /api/v1/channels/<name>/builds?…`, `/deb/builds?…` | the same query, the body a tar of a build's packages and `sha256` that of the tar: one version, or none. The answer has `packages`, a list |
+| `POST /api/v1/channels/<name>/groups?…` | the same query, the body a comps file (right `groups`): 201 new, 200 the same as now |
 | `GET /api/v1/channels/<name>/deb`, `/deb/packages/<env>/<arch>` | APT versions and packages |
 | `POST /api/v1/channels/<name>/deb/promote` | APT promotion (right `promote`) |
 | `GET /api/v1/channels/<name>/deb/export/<env>/<arch>` | signed APT export |

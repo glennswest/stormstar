@@ -39,6 +39,6 @@ log_level = "info"
 # [[tokens]]
 # name = "ci"
 # sha256 = "<64 hex digits>"
-# can = ["upload"]             # upload, promote
+# can = ["upload"]             # upload, promote, groups
 # channels = ["storm-rust"]    # default: all
 # source_repos = ["owner/name", "owner/prefix*"]   # what its uploads may name; default: any

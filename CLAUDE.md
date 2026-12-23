@@ -6,12 +6,13 @@ Cloudflare store (stormchannel) mirrors what is promoted here, and nothing is
 published there from anywhere else.
 
 ## Version
-Current: **0.8.0**. The one location is `Cargo.toml` (the binary and the health
+Current: **0.9.0**. The one location is `Cargo.toml` (the binary and the health
 route read `CARGO_PKG_VERSION`), plus `Cargo.lock` and this line.
 
 ## Layout
 - `src/content/channel.rs`, `apt_channel.rs`: the RPM and APT channels: upload, sign, publish, promote, export.
 - `src/content/snapshot.rs`, `rpmmd.rs`: an immutable, signed repository on disk per published version.
+- `src/content/comps.rs`: package groups, checked. A channel's current ones are its `ChannelGroups` row; each version has its own copy.
 - `src/content/signing.rs`: the channel's OpenPGP key. `src/auth.rs`: API tokens and the guard on channel-managed objects.
 - `src/content/{repo,download,deb,errata}.rs`: upstream sync. `src/content/ordinary.rs`: ordinary view snapshots. `src/content/serve.rs`: HTTP repositories.
 - `docs/channels.md`: operation. `docs/export-format.md`: the hand-off to stormchannel.
@@ -34,6 +35,8 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 ### #19: stormkernel, stormdesk and sqlair channels
 - [x] Streams per channel (`dev` → `stable`), project tokens held to their sources, the three channels in `deploy/stormstar.toml`, `deploy/forge1.py` with a token a project
 - [x] One build and test round (passed at `5b6a646`), then request the component image
+- [x] Channel `lite` and package groups (comps), for images composed with `--installroot` (stormcos-lite#40)
+- [ ] One build and test round of these, then request the component image
 - [ ] Apply on forge1 with #11: needs the CA pair, apiserver credential and token files of stormcentral#2302
 - [ ] Proof on forge1: Fedora's `dnf`, and `stormdnf` on a Lite VM (stormdnf#12), install from each channel
 

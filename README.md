@@ -4,7 +4,7 @@ Lightweight RPM and APT content management for edge deployments. Single static R
 
 ## Features
 
-- **Channels of our own packages**: authenticated RPM and deb upload with source commit and sha256, signed repository metadata, Library → Test → Prod or `dev` → `stable` streams for each channel, a build's packages published as one version, old development builds removed, and signed exports for the public upstream ([docs/channels.md](docs/channels.md), [export format](docs/export-format.md))
+- **Channels of our own packages**: authenticated RPM and deb upload with source commit and sha256, signed repository metadata, Library → Test → Prod or `dev` → `stable` streams for each channel, a build's packages published as one version, package groups (comps), old development builds removed, and signed exports for the public upstream ([docs/channels.md](docs/channels.md), [export format](docs/export-format.md))
 - **RPM repository sync** from upstream mirrors (repomd.xml, primary.xml.gz, updateinfo.xml)
 - **APT (Deb) repository sync** from upstream mirrors (Release, Packages.gz per component/arch)
 - Standalone errata sync — re-fetch errata across all synced RPM repos independently
@@ -129,7 +129,7 @@ stormstar channel promote storm-rust --to test
 stormstar channel export storm-rust prod x86_64 --out storm-rust.tar
 ```
 
-The channels are `storm-rust`, and for development `stormkernel`, `stormdesk`
+The channels are `storm-rust`, and for development `lite`, `stormkernel`, `stormdesk`
 and `sqlair`. On forge1, once the pod is applied, a host's repository file is
 `https://192.168.31.203:8585/channels/<channel>/<stream>.repo` and the
 channel's key `https://192.168.31.203:8585/channels/<channel>/RPM-GPG-KEY-<channel>`.

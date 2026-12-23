@@ -688,3 +688,22 @@ pub struct PendingRemoval {
     #[primary_key]
     pub path: String,            // under the data directory
 }
+
+// ── ChannelGroups ────────────────────────────────────────────────────
+
+/// The package groups that go into a channel's next version. A version already
+/// published has its own copy.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[native_model(id = 19, version = 1)]
+#[native_db]
+pub struct ChannelGroups {
+    #[primary_key]
+    pub channel: String,
+    pub comps: String,           // comps.xml, as sent
+    pub sha256: String,
+    pub source_repo: String,
+    pub source_commit: String,
+    pub build_id: String,
+    pub uploaded_by: String,
+    pub uploaded_at: String,
+}

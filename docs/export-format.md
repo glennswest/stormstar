@@ -19,6 +19,7 @@ storm-rust/x86_64/Packages/<letter>/<file>.rpm
 storm-rust/x86_64/repodata/repomd.xml
 storm-rust/x86_64/repodata/repomd.xml.asc
 storm-rust/x86_64/repodata/<sha256>-{primary,filelists,other}.xml.gz
+storm-rust/x86_64/repodata/<sha256>-comps.xml      only when the channel has package groups
 ```
 
 `storm-rust/x86_64/` is a whole dnf repository: served as it is, it installs.

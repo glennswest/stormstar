@@ -26,13 +26,13 @@ pub struct Entry<'a> {
 /// A rendered metadata file.
 pub struct MetadataFile {
     pub kind: &'static str,
-    /// `<sha256>-<kind>.xml.gz`: a name is never used for other bytes, so a
+    /// `<sha256>-<kind>.xml.gz`, or `<sha256>-comps.xml`: a name is never used for other bytes, so a
     /// client holding an older `repomd.xml` cannot read a mix of two versions.
     pub name: String,
     pub data: Vec<u8>,
     sha256: String,
-    open_sha256: String,
-    open_size: usize,
+    /// Checksum and size of what is compressed in it.
+    open: Option<(String, usize)>,
 }
 
 const COMMON: &str = "http://linux.duke.edu/metadata/common";
@@ -70,14 +70,34 @@ pub fn repomd(files: &[MetadataFile], revision: i64) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<repomd xmlns=\"http://linux.duke.edu/metadata/repo\" xmlns:rpm=\"{RPM_NS}\">\n  <revision>{revision}</revision>\n"
     );
     for f in files {
+        let (checksum, size) = match &f.open {
+            Some((sha256, size)) => (
+                format!("    <open-checksum type=\"sha256\">{sha256}</open-checksum>\n"),
+                format!("    <open-size>{size}</open-size>\n"),
+            ),
+            None => Default::default(),
+        };
         let _ = write!(
             out,
-            "  <data type=\"{}\">\n    <checksum type=\"sha256\">{}</checksum>\n    <open-checksum type=\"sha256\">{}</open-checksum>\n    <location href=\"repodata/{}\"/>\n    <timestamp>{revision}</timestamp>\n    <size>{}</size>\n    <open-size>{}</open-size>\n  </data>\n",
-            f.kind, f.sha256, f.open_sha256, f.name, f.data.len(), f.open_size
+            "  <data type=\"{}\">\n    <checksum type=\"sha256\">{}</checksum>\n{checksum}    <location href=\"repodata/{}\"/>\n    <timestamp>{revision}</timestamp>\n    <size>{}</size>\n{size}  </data>\n",
+            f.kind, f.sha256, f.name, f.data.len()
         );
     }
     out.push_str("</repomd>\n");
     out
+}
+
+/// The package groups, as they were sent. Not compressed: every dnf reads
+/// `group` so.
+pub fn groups(comps: &str) -> MetadataFile {
+    let sha256 = hex::encode(Sha256::digest(comps.as_bytes()));
+    MetadataFile {
+        kind: "group",
+        name: format!("{sha256}-comps.xml"),
+        sha256,
+        open: None,
+        data: comps.as_bytes().to_vec(),
+    }
 }
 
 fn compress(kind: &'static str, xml: &str) -> Result<MetadataFile> {
@@ -90,8 +110,7 @@ fn compress(kind: &'static str, xml: &str) -> Result<MetadataFile> {
         kind,
         name: format!("{sha256}-{kind}.xml.gz"),
         sha256,
-        open_sha256: hex::encode(Sha256::digest(xml.as_bytes())),
-        open_size: xml.len(),
+        open: Some((hex::encode(Sha256::digest(xml.as_bytes())), xml.len())),
         data,
     })
 }

@@ -6,7 +6,7 @@
 //! promotes a version to each later one (Test and then Prod, or stable).
 //! See docs/channels.md.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -16,6 +16,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::comps::{self, Group};
 use super::signing::ChannelKey;
 use super::snapshot::{self, Cleanup, Member};
 use crate::config::{ChannelConfig, Config};
@@ -205,6 +206,30 @@ pub struct Uploaded<T> {
     pub library: BTreeMap<String, u32>,
 }
 
+/// What an upload of package groups published.
+#[derive(Debug, Serialize)]
+pub struct Grouped {
+    /// False when the channel had these bytes already.
+    pub created: bool,
+    pub sha256: String,
+    pub groups: Vec<Group>,
+    /// Packages the groups name that the channel has none of: another
+    /// repository's, or a mistake.
+    pub not_in_channel: Vec<String>,
+    /// Architecture → the version in the channel's first stream.
+    pub library: BTreeMap<String, u32>,
+}
+
+/// Where the groups of a channel's first stream come from.
+#[derive(Debug, Serialize)]
+pub struct GroupsView {
+    pub sha256: String,
+    pub source_repo: String,
+    pub source_commit: String,
+    pub uploaded_by: String,
+    pub uploaded_at: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct EnvironmentView {
     pub environment: String,
@@ -230,6 +255,8 @@ pub struct ChannelView {
     pub keep_builds: Option<u32>,
     pub signing_key: String,
     pub environments: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<GroupsView>,
     pub arches: Vec<ArchView>,
 }
 
@@ -455,10 +482,11 @@ impl Channels {
     fn publish_first_versions(&self) -> Result<()> {
         let _lock = self.lock();
         for channel in &self.channels {
+            let groups = self.groups(channel)?;
             for arch in &channel.arches {
                 let view = self.view(&arch.cv_id)?;
                 if view.latest_version == 0 {
-                    let staged = self.stage(channel, arch, &view, &[])?;
+                    let staged = self.stage(channel, arch, &view, &[], groups.as_ref())?;
                     let mut guard = Cleanup(vec![staged.dir.clone()]);
                     let rw = self.db.rw_transaction()?;
                     self.record(&rw, channel, arch, staged.version)?;
@@ -690,10 +718,11 @@ impl Channels {
             }
         }
 
+        let groups = self.groups(channel)?;
         let mut staged = Vec::new();
         for (target, packages) in channel.arches.iter().zip(added).filter(|(_, packages)| !packages.is_empty()) {
             let view = self.view(&target.cv_id)?;
-            let version = self.stage(channel, target, &view, &packages)?;
+            let version = self.stage(channel, target, &view, &packages, groups.as_ref())?;
             guard.0.push(version.dir.clone());
             staged.push((target, packages, version));
         }
@@ -727,16 +756,85 @@ impl Channels {
         Ok(())
     }
 
+    // ── Groups ──────────────────────────────────────────────────────
+
+    fn groups(&self, channel: &Channel) -> Result<Option<ChannelGroups>> {
+        Ok(self.db.r_transaction()?.get().primary::<ChannelGroups>(channel.name.clone())?)
+    }
+
+    /// Replace the channel's package groups and publish a version with them in
+    /// every architecture's first stream. They stay in each version after it,
+    /// and reach a later stream as packages do: with the version.
+    pub fn set_groups(&self, channel: &str, file: &Incoming, meta: &UploadMeta) -> Result<Grouped> {
+        let channel = self.channel(channel)?;
+        check_meta(meta)?;
+        if std::fs::metadata(&file.file)?.len() > comps::MAX_SIZE {
+            return Err(Error::Invalid(format!("a comps file may be at most {} bytes", comps::MAX_SIZE)));
+        }
+        let invalid = |e: String| Error::Invalid(format!("not a usable comps file: {e}"));
+        let xml = String::from_utf8(std::fs::read(&file.file)?).map_err(|e| invalid(e.to_string()))?;
+        let groups = comps::parse(&xml).map_err(invalid)?;
+
+        let _lock = self.lock();
+        let old = self.groups(channel)?;
+        let created = old.as_ref().is_none_or(|old| old.sha256 != file.sha256);
+        if created {
+            let new = ChannelGroups {
+                channel: channel.name.clone(),
+                comps: xml,
+                sha256: file.sha256.clone(),
+                source_repo: meta.source_repo.clone(),
+                source_commit: meta.source_commit.clone(),
+                build_id: meta.build_id.clone(),
+                uploaded_by: meta.uploaded_by.clone(),
+                uploaded_at: chrono::Utc::now().to_rfc3339(),
+            };
+            let mut guard = Cleanup::default();
+            let mut staged = Vec::new();
+            for arch in &channel.arches {
+                let version = self.stage(channel, arch, &self.view(&arch.cv_id)?, &[], Some(&new))?;
+                guard.0.push(version.dir);
+                staged.push((arch, version.version));
+            }
+            let rw = self.db.rw_transaction()?;
+            for (arch, version) in staged {
+                self.record(&rw, channel, arch, version)?;
+            }
+            match old {
+                Some(old) => rw.update(old, new)?,
+                None => rw.insert(new)?,
+            }
+            rw.commit()?;
+            guard.0.clear();
+            tracing::info!(
+                "Channel '{}': {} groups from {}@{} by '{}'",
+                channel.name, groups.len(), meta.source_repo, meta.source_commit, meta.uploaded_by
+            );
+            self.tidy(channel);
+        }
+
+        let mut held = HashSet::new();
+        let mut library = BTreeMap::new();
+        for arch in &channel.arches {
+            held.extend(self.packages(&arch.repo_id)?.into_iter().map(|(p, _)| p.name));
+            library.insert(arch.arch.clone(), self.view(&arch.cv_id)?.latest_version);
+        }
+        let named: BTreeSet<&String> = groups.iter().flat_map(|g| &g.packages).collect();
+        let not_in_channel = named.into_iter().filter(|name| !held.contains(*name)).cloned().collect();
+        Ok(Grouped { created, sha256: file.sha256.clone(), groups, not_in_channel, library })
+    }
+
     // ── Publish ─────────────────────────────────────────────────────
 
     /// Build the next version of an architecture on disk: what its repository
-    /// holds and `extra`, as far as the channel keeps them.
+    /// holds and `extra`, as far as the channel keeps them, with its groups.
     fn stage(
         &self,
         channel: &Channel,
         arch: &ChannelArch,
         view: &ContentView,
         extra: &[(Package, PackageProvenance)],
+        groups: Option<&ChannelGroups>,
     ) -> Result<Staged> {
         let held = self.packages(&arch.repo_id)?;
         let repo_dir = self.repo_dir(&arch.repo_id);
@@ -760,7 +858,8 @@ impl Channels {
             published_at: chrono::Utc::now().to_rfc3339(),
         };
         let dir = self.version_dir(&version.id);
-        snapshot::build(&dir, &members, &channel.key, chrono::Utc::now().timestamp())?;
+        let comps = groups.map(|g| g.comps.as_str());
+        snapshot::build(&dir, &members, comps, &channel.key, chrono::Utc::now().timestamp())?;
         Ok(Staged { version, dir })
     }
 
@@ -1038,6 +1137,13 @@ impl Channels {
             keep_builds: channel.keep_builds,
             signing_key: channel.key.fingerprint().to_string(),
             environments: channel.streams.iter().map(|e| e.label.clone()).collect(),
+            groups: self.groups(channel)?.map(|g| GroupsView {
+                sha256: g.sha256,
+                source_repo: g.source_repo,
+                source_commit: g.source_commit,
+                uploaded_by: g.uploaded_by,
+                uploaded_at: g.uploaded_at,
+            }),
             arches,
         })
     }

@@ -24,7 +24,7 @@ use super::AppError;
 use crate::auth::Tokens;
 use crate::config::{Config, Right};
 use crate::content::apt_channel::{AptChannels, AptPromotion, AptView, DebRecord};
-use crate::content::channel::{ChannelView, Channels, Error, Incoming, PackageView, Promoted, UploadMeta, Uploaded};
+use crate::content::channel::{ChannelView, Channels, Error, Grouped, Incoming, PackageView, Promoted, UploadMeta, Uploaded};
 
 #[derive(Clone)]
 pub struct ChannelState {
@@ -42,6 +42,7 @@ pub fn routes() -> Router<ChannelState> {
         .route("/api/v1/channels/{name}/deb/packages", post(upload_deb))
         .route("/api/v1/channels/{name}/builds", post(upload_build))
         .route("/api/v1/channels/{name}/deb/builds", post(upload_deb_build))
+        .route("/api/v1/channels/{name}/groups", post(upload_groups))
         .route("/api/v1/channels/{name}/deb/packages/{env}/{arch}", get(deb_packages))
         .route("/api/v1/channels/{name}/deb", get(deb_views))
         .route("/api/v1/channels/{name}/deb/promote", post(promote_deb))
@@ -152,13 +153,14 @@ fn answer_one<T>(done: Uploaded<T>) -> Answer<UploadedOne<T>> {
 /// Admit an upload, and store its body once it is what the sender says.
 async fn arrive(
     s: &ChannelState,
+    right: Right,
     name: &str,
     headers: &HeaderMap,
     q: UploadQuery,
     body: Body,
 ) -> Result<(Incoming, UploadMeta), AppError> {
     // Before a byte of the body is read.
-    let uploaded_by = s.tokens.check_upload(headers, name, &q.source_repo)?;
+    let uploaded_by = s.tokens.check_source(headers, right, name, &q.source_repo)?;
     let mut incoming = Incoming {
         file: PathBuf::from(&s.config.data_dir).join("uploads").join(format!("{}.part", uuid::Uuid::new_v4())),
         sha256: String::new(),
@@ -179,7 +181,7 @@ async fn upload(
     Query(q): Query<UploadQuery>,
     body: Body,
 ) -> Answer<UploadedOne<PackageView>> {
-    let (file, meta) = arrive(&s, &name, &headers, q, body).await?;
+    let (file, meta) = arrive(&s, Right::Upload, &name, &headers, q, body).await?;
     answer_one(blocking(&s.channels, move |c| c.upload(&name, &[file], &meta)).await?)
 }
 
@@ -191,7 +193,7 @@ async fn upload_build(
     Query(q): Query<UploadQuery>,
     body: Body,
 ) -> Answer<Uploaded<PackageView>> {
-    let (tar, meta) = arrive(&s, &name, &headers, q, body).await?;
+    let (tar, meta) = arrive(&s, Right::Upload, &name, &headers, q, body).await?;
     answer(blocking(&s.channels, move |c| c.upload(&name, &tar.unpack()?, &meta)).await?)
 }
 
@@ -202,7 +204,7 @@ async fn upload_deb(
     Query(q): Query<UploadQuery>,
     body: Body,
 ) -> Answer<UploadedOne<DebRecord>> {
-    let (file, meta) = arrive(&s, &name, &headers, q, body).await?;
+    let (file, meta) = arrive(&s, Right::Upload, &name, &headers, q, body).await?;
     answer_one(apt_blocking(&s.apt, move |a| a.upload(&name, &[file], &meta)).await?)
 }
 
@@ -213,8 +215,21 @@ async fn upload_deb_build(
     Query(q): Query<UploadQuery>,
     body: Body,
 ) -> Answer<Uploaded<DebRecord>> {
-    let (tar, meta) = arrive(&s, &name, &headers, q, body).await?;
+    let (tar, meta) = arrive(&s, Right::Upload, &name, &headers, q, body).await?;
     answer(apt_blocking(&s.apt, move |a| a.upload(&name, &tar.unpack()?, &meta)).await?)
+}
+
+/// The channel's package groups: a comps file as the body.
+async fn upload_groups(
+    State(s): State<ChannelState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<UploadQuery>,
+    body: Body,
+) -> Answer<Grouped> {
+    let (file, meta) = arrive(&s, Right::Groups, &name, &headers, q, body).await?;
+    let done = blocking(&s.channels, move |c| c.set_groups(&name, &file, &meta)).await?;
+    Ok((if done.created { StatusCode::CREATED } else { StatusCode::OK }, Json(done)))
 }
 
 /// Write the body to `path`; its sha256.
