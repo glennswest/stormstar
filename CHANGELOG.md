@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+- **Channels `stormkernel`, `stormdesk` and `sqlair` (#19)**, x86_64, each with a `dev` stream that has every upload at once and a `stable` stream that moves on a promotion. A channel's `streams` are configured; the default stays Library → Test → Prod. The first one cannot change once the channel exists
+- **Upload tokens held to a project (#19)**: `source_repos` on a token names the source repositories its uploads may claim; `stormstar token --source-repos`
+- The dnf suite installs from `dev` and `stable` of each development channel; a test opens the shipped `deploy/stormstar.toml`
+
+### Changed
+- `deploy/forge1.py` takes the channels from `deploy/stormstar.toml` and one `--upload-token NAME=FILE` a project (was `--upload-token-file`); its volume is 64Gi (was 10Gi), and the liveness probe waits for the first start's keys
+- An APT promotion to an environment the channel does not have answers 404, as the RPM one does (was 400)
+
 ## [v0.6.1] — 2026-12-18
 
 ### Fixed

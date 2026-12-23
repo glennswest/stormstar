@@ -30,6 +30,7 @@ log_level = "info"
 # [[channels]]
 # name = "storm-rust"
 # arches = ["x86_64", "aarch64"]
+# streams = ["library", "test", "prod"]                # in order; uploads go to the first
 # signing_key_file = "/etc/stormstar/storm-rust.asc"   # default: made in data_dir/keys
 # key_bits = 4096                                      # of a key made here
 
@@ -39,3 +40,4 @@ log_level = "info"
 # sha256 = "<64 hex digits>"
 # can = ["upload"]             # upload, promote
 # channels = ["storm-rust"]    # default: all
+# source_repos = ["owner/name", "owner/prefix*"]   # what its uploads may name; default: any

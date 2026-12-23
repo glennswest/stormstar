@@ -27,6 +27,12 @@ Database models are encoded with bincode: a field added to an existing model mak
 old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 
 ## Work plan
+### #19: stormkernel, stormdesk and sqlair channels
+- [x] Streams per channel (`dev` → `stable`), project tokens held to their sources, the three channels in `deploy/stormstar.toml`, `deploy/forge1.py` with a token a project
+- [ ] One build and test round, then request the component image
+- [ ] Apply on forge1 with #11: needs the CA pair, apiserver credential and token files of stormcentral#2302
+- [ ] Proof on forge1: Fedora's `dnf`, and `stormdnf` on a Lite VM (stormdnf#12), install from each channel
+
 ### Batch #14, #15
 - [x] #14: publish immutable ordinary RPM/APT snapshots, move Library pointer, serve the requested environment's promoted version
 - [x] #15: redact upstream credentials from repository API responses, retaining them for sync

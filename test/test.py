@@ -3,6 +3,7 @@
 
 Starts a stormstar of its own, uploads packages, promotes them, and installs
 them with dnf from the channel into an empty root for x86_64 and for aarch64.
+The development channels (dev and stable, x86_64) are each installed from too.
 Prints one JSON object a test (stormcentral docs/test-standard.md).
 """
 
@@ -28,6 +29,7 @@ RPMS = pathlib.Path(os.environ.get("STORMSTAR_RPMS", "/rpms"))
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 ARCHES = ("x86_64", "aarch64")
 CHANNEL = "storm-rust"
+DEV_CHANNELS = ("stormkernel", "stormdesk", "sqlair")
 
 
 class Infrastructure(Exception):
@@ -85,6 +87,11 @@ class Server:
             "[[channels]]",
             f'name = "{CHANNEL}"',
         ]
+        for name in DEV_CHANNELS:
+            config += [
+                "[[channels]]", f'name = "{name}"', 'arches = ["x86_64"]', 'streams = ["dev", "stable"]',
+                "key_bits = 2048",
+            ]
         for name, (right, digest) in hashes.items():
             config += ["[[tokens]]", f'name = "{name}"', f'sha256 = "{digest}"', f'can = ["{right}"]']
         self.config = work / "stormstar.toml"
@@ -95,7 +102,7 @@ class Server:
         self.process = subprocess.Popen(
             [STORMSTAR, "--config", str(self.config), "serve"], stdout=self.log, stderr=subprocess.STDOUT
         )
-        # The first start makes a 4096-bit key.
+        # The first start makes a key for each channel, one of 4096 bits.
         for _ in range(900):
             if self.process.poll() is not None:
                 raise AssertionError("stormstar exited: " + (self.work / "stormstar.log").read_text()[-2000:])
@@ -138,26 +145,26 @@ class Server:
             command += ["--token-file", self.tokens[token]]
         return run(*command, *argv, ok=ok)
 
-    def upload(self, *names):
+    def upload(self, *names, channel=CHANNEL):
         files = [RPMS / n for n in names]
         return self.cli(
-            "upload", CHANNEL, *files, "--source-repo", "glennswest/stormstar", "--source-commit", COMMIT,
+            "upload", channel, *files, "--source-repo", "glennswest/stormstar", "--source-commit", COMMIT,
             token="ci",
         )
 
-    def promote(self, to, *more):
-        return self.cli("promote", CHANNEL, "--to", to, *more, token="release")
+    def promote(self, to, *more, channel=CHANNEL):
+        return self.cli("promote", channel, "--to", to, *more, token="release")
 
 
 class Root:
     """An empty installation root whose only repository is the channel."""
 
-    def __init__(self, server, arch, env="prod"):
+    def __init__(self, server, arch, env="prod", channel=CHANNEL):
         self.arch = arch
         self.path = pathlib.Path(tempfile.mkdtemp(prefix=f"root-{arch}-", dir=server.work))
         repos = self.path / "etc/yum.repos.d"
         repos.mkdir(parents=True)
-        (repos / f"{CHANNEL}.repo").write_bytes(server.get(f"/channels/{CHANNEL}/{env}.repo"))
+        (repos / f"{channel}.repo").write_bytes(server.get(f"/channels/{channel}/{env}.repo"))
 
     def dnf(self, *argv, ok=True):
         return run(
@@ -174,8 +181,8 @@ class Root:
         return (self.path / "usr/share/storm-demo/version").read_text().split()
 
 
-def fingerprint(server):
-    return json.loads(server.get(f"/api/v1/channels/{CHANNEL}"))["signing_key"]
+def fingerprint(server, channel=CHANNEL):
+    return json.loads(server.get(f"/api/v1/channels/{channel}"))["signing_key"]
 
 
 # ── short ───────────────────────────────────────────────────────────
@@ -204,6 +211,29 @@ def dnf_install(arch):
             check(fingerprint(s)[-16:] in found, f"{name} is not signed by the channel's key: {found}")
 
     test.__name__ = f"dnf_install_{arch}"
+    return test
+
+
+def dnf_dev_and_stable(channel):
+    """An upload is installable from dev at once, from stable once promoted."""
+
+    def test(s, state):
+        s.upload("storm-demo-1.0.0-1.x86_64.rpm", channel=channel)
+        dev = Root(s, "x86_64", "dev", channel)
+        dev.dnf("install", "storm-demo")
+        check(dev.version_file() == ["1.0.0", "x86_64"], dev.version_file())
+        found = dev.installed("storm-demo")
+        check(fingerprint(s, channel)[-16:] in found, f"not signed by {channel}'s key: {found}")
+        check(s.status(f"/channels/{channel}/stable/x86_64/repodata/repomd.xml") == 404, "stable before promotion")
+        s.promote("stable", channel=channel)
+        s.upload("storm-demo-1.1.0-1.x86_64.rpm", channel=channel)
+        dev.dnf("--refresh", "upgrade")
+        check(dev.version_file()[0] == "1.1.0", dev.version_file())
+        stable = Root(s, "x86_64", "stable", channel)
+        stable.dnf("install", "storm-demo")
+        check(stable.version_file()[0] == "1.0.0", stable.version_file())
+
+    test.__name__ = f"dnf_dev_and_stable_{channel}"
     return test
 
 
@@ -340,7 +370,7 @@ def test_waves(s, state):
     check(last[2] <= warm[2] + 8, f"open files grew from {warm[2]} to {last[2]}")
 
 
-SHORT = [test_upload_and_promote, *(dnf_install(a) for a in ARCHES)]
+SHORT = [test_upload_and_promote, *(dnf_install(a) for a in ARCHES), *(dnf_dev_and_stable(c) for c in DEV_CHANNELS)]
 MEDIUM = SHORT + [
     *(dnf_upgrade(a) for a in ARCHES),
     test_back_out,

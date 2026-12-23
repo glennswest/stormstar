@@ -51,13 +51,18 @@ pub struct TlsConfig {
     pub listen: Option<String>,
 }
 
-/// A channel: one repository per architecture, promoted Library → Test → Prod.
+/// A channel: one repository per architecture, promoted from stream to stream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelConfig {
     pub name: String,
     #[serde(default = "default_arches")]
     pub arches: Vec<String>,
+    /// The streams a version goes through, in order. An upload is published in
+    /// the first at once; each later one moves only on a promotion from the
+    /// one before it.
+    #[serde(default = "default_streams")]
+    pub streams: Vec<String>,
     /// The channel's armored OpenPGP secret key. Default:
     /// `<data_dir>/keys/<name>.asc`, made on the first start.
     #[serde(default)]
@@ -85,6 +90,14 @@ pub struct TokenConfig {
     /// Channels it is good for; empty means all.
     #[serde(default)]
     pub channels: Vec<String>,
+    /// Source repositories its uploads may name; empty means any. One ending
+    /// in `*` admits every name that starts with what is before it.
+    #[serde(default)]
+    pub source_repos: Vec<String>,
+}
+
+fn default_streams() -> Vec<String> {
+    ["library", "test", "prod"].map(str::to_string).to_vec()
 }
 
 fn default_arches() -> Vec<String> {

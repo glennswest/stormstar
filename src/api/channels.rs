@@ -143,7 +143,7 @@ async fn upload(
     body: Body,
 ) -> Result<(StatusCode, Json<Uploaded>), AppError> {
     // Before a byte of the body is read.
-    let uploaded_by = s.tokens.check(&headers, Right::Upload, &name)?;
+    let uploaded_by = s.tokens.check_upload(&headers, &name, &q.source_repo)?;
     let file = Temporary(
         PathBuf::from(&s.config.data_dir).join("uploads").join(format!("{}.rpm", uuid::Uuid::new_v4())),
     );
@@ -170,7 +170,7 @@ async fn upload_deb(
     Query(q): Query<UploadQuery>,
     body: Body,
 ) -> Result<(StatusCode, Json<UploadedDeb>), AppError> {
-    let uploaded_by = s.tokens.check(&headers, Right::Upload, &name)?;
+    let uploaded_by = s.tokens.check_upload(&headers, &name, &q.source_repo)?;
     let file = Temporary(
         PathBuf::from(&s.config.data_dir).join("uploads").join(format!("{}.deb", uuid::Uuid::new_v4())),
     );

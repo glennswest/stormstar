@@ -6,6 +6,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 deploy/check-stubs.sh || exit 1
+python3 test/test_forge1.py || exit 1
 test/build.sh || exit 1
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT

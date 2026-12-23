@@ -2,7 +2,8 @@
 //!
 //! A channel has a repository and a content view per architecture. An upload
 //! is signed with the channel's key and published at once as a new version in
-//! Library; a person or a pipeline promotes a version to Test and then Prod.
+//! the channel's first stream (Library, or dev); a person or a pipeline
+//! promotes a version to each later one (Test and then Prod, or stable).
 //! See docs/channels.md.
 
 use std::collections::{BTreeMap, HashSet};
@@ -20,7 +21,8 @@ use super::snapshot::{self, Member};
 use crate::config::{ChannelConfig, Config};
 use crate::db::models::*;
 
-/// The lifecycle of a channel, in order.
+/// The lifecycle environments of the server, in order. A channel's streams are
+/// these unless it configures its own.
 const ENVIRONMENTS: [&str; 3] = ["Library", "Test", "Prod"];
 /// Where uploads are recorded as published from, and by.
 const STORMSTAR: &str = "stormstar";
@@ -66,6 +68,7 @@ pub struct Channels {
     db: Arc<Database<'static>>,
     data_dir: PathBuf,
     channels: Vec<Channel>,
+    /// The lifecycle environments that have a row, for the streams named so.
     environments: Vec<Environment>,
     managed: HashSet<String>,
     /// One writer at a time: a version is made from the one before it.
@@ -76,6 +79,17 @@ struct Channel {
     name: String,
     key: ChannelKey,
     arches: Vec<ChannelArch>,
+    /// In order; never empty. Uploads are published in the first.
+    streams: Vec<Environment>,
+}
+
+impl Channel {
+    fn stream(&self, label: &str) -> Result<(usize, &Environment)> {
+        self.streams.iter().enumerate().find(|(_, s)| s.label == label).ok_or_else(|| {
+            let names: Vec<&str> = self.streams.iter().map(|s| s.label.as_str()).collect();
+            Error::NotFound(format!("no environment '{label}' in channel '{}': {}", self.name, names.join(", ")))
+        })
+    }
 }
 
 struct ChannelArch {
@@ -84,7 +98,11 @@ struct ChannelArch {
     cv_id: String,
 }
 
+#[derive(Clone)]
 struct Environment {
+    /// What promotions are recorded under: the lifecycle environment's id, or
+    /// `stream-<label>` for a stream of a channel's own. Those have no
+    /// lifecycle environment: ordinary content views do not go through them.
     id: String,
     label: String,
 }
@@ -126,7 +144,7 @@ pub struct Uploaded {
     /// False when this exact upload was already in every architecture.
     pub created: bool,
     pub package: PackageView,
-    /// Architecture → the version in Library that holds it.
+    /// Architecture → the version in the channel's first stream that holds it.
     pub library: BTreeMap<String, u32>,
 }
 
@@ -297,6 +315,15 @@ impl Channels {
             );
             anyhow::ensure!(!config.arches[..i].contains(arch), "architecture '{arch}' listed twice");
         }
+        check_streams(&config.streams)?;
+        let streams = config
+            .streams
+            .iter()
+            .map(|label| match self.environments.iter().find(|e| e.label == *label) {
+                Some(environment) => environment.clone(),
+                None => Environment { id: format!("stream-{label}"), label: label.clone() },
+            })
+            .collect();
         let key_path = match &config.signing_key_file {
             Some(path) => {
                 let path = PathBuf::from(path);
@@ -361,7 +388,7 @@ impl Channels {
         }
         rw.commit()?;
         tracing::info!("Channel '{}' ({}), key {}", config.name, config.arches.join(", "), key.fingerprint());
-        Ok(Channel { name: config.name.clone(), key, arches })
+        Ok(Channel { name: config.name.clone(), key, arches, streams })
     }
 
     fn publish_first_versions(&self) -> Result<()> {
@@ -373,9 +400,18 @@ impl Channels {
                     let staged = self.stage(channel, arch, &view, None)?;
                     let mut guard = StagedGuard(vec![staged.dir.clone()]);
                     let rw = self.db.rw_transaction()?;
-                    self.record(&rw, arch, staged.version)?;
+                    self.record(&rw, channel, arch, staged.version)?;
                     rw.commit()?;
                     guard.0.clear();
+                } else {
+                    let r = self.db.r_transaction()?;
+                    let first = &channel.streams[0];
+                    if promotions!(r, &arch.cv_id, &first.id)?.is_empty() {
+                        return Err(Error::Internal(anyhow::anyhow!(
+                            "channel '{}' was made with another first stream than '{}': that cannot change",
+                            channel.name, first.label
+                        )));
+                    }
                 }
             }
         }
@@ -399,14 +435,6 @@ impl Channels {
             .iter()
             .find(|c| c.name == name)
             .ok_or_else(|| Error::NotFound(format!("no channel '{name}'")))
-    }
-
-    fn environment(&self, label: &str) -> Result<(usize, &Environment)> {
-        self.environments
-            .iter()
-            .enumerate()
-            .find(|(_, e)| e.label == label)
-            .ok_or_else(|| Error::NotFound(format!("no environment '{label}': library, test or prod")))
     }
 
     fn view(&self, cv_id: &str) -> Result<ContentView> {
@@ -442,7 +470,7 @@ impl Channels {
 
     // ── Upload ──────────────────────────────────────────────────────
 
-    /// Sign the RPM at `file` and publish it to Library. A noarch package goes
+    /// Sign the RPM at `file` and publish it to the first stream. A noarch package goes
     /// to every architecture, in one step. A package is never replaced: the
     /// same upload again changes nothing, other bytes under its name are refused.
     pub fn upload(&self, channel: &str, file: &Path, meta: &UploadMeta) -> Result<Uploaded> {
@@ -583,7 +611,7 @@ impl Channels {
             rw.update(old, repo)?;
             rw.insert(package)?;
             rw.insert(provenance)?;
-            self.record(&rw, target, version.version)?;
+            self.record(&rw, channel, target, version.version)?;
         }
         rw.commit()?;
         guard.0.clear();
@@ -635,10 +663,11 @@ impl Channels {
     }
 
     /// Write a staged version's rows: the version, its view, and its arrival
-    /// in Library.
+    /// in the channel's first stream.
     fn record(
         &self,
         rw: &native_db::transaction::RwTransaction<'_>,
+        channel: &Channel,
         arch: &ChannelArch,
         version: ContentViewVersion,
     ) -> Result<()> {
@@ -649,9 +678,9 @@ impl Channels {
         let mut view = old.clone();
         view.latest_version = version.version;
         rw.update(old, view)?;
-        let library = &self.environments[0];
-        let serial = promotions!(rw, &arch.cv_id, &library.id)?.last().map_or(0, |p| p.serial) + 1;
-        rw.insert(Promotion::new(&arch.cv_id, &library.id, serial, &version, STORMSTAR))?;
+        let first = &channel.streams[0];
+        let serial = promotions!(rw, &arch.cv_id, &first.id)?.last().map_or(0, |p| p.serial) + 1;
+        rw.insert(Promotion::new(&arch.cv_id, &first.id, serial, &version, STORMSTAR))?;
         rw.insert(version)?;
         Ok(())
     }
@@ -670,9 +699,9 @@ impl Channels {
         by: &str,
     ) -> Result<Vec<Promoted>> {
         let channel = self.channel(channel)?;
-        let (position, target) = self.environment(to)?;
-        let Some(prior) = position.checked_sub(1).map(|i| &self.environments[i]) else {
-            return Err(Error::Invalid("library is what uploads publish to: promote to test or prod".into()));
+        let (position, target) = channel.stream(to)?;
+        let Some(prior) = position.checked_sub(1).map(|i| &channel.streams[i]) else {
+            return Err(Error::Invalid(format!("{to} is what uploads publish to: promote to a later stream")));
         };
         if version.is_some() && arch.is_none() {
             return Err(Error::Invalid("versions are per architecture: name the arch with the version".into()));
@@ -755,7 +784,7 @@ impl Channels {
         let mut arches = Vec::new();
         for a in &channel.arches {
             let mut environments = Vec::new();
-            for env in &self.environments {
+            for env in &channel.streams {
                 let Some(p) = promotions!(r, &a.cv_id, &env.id)?.pop() else { continue };
                 let packages = r
                     .get()
@@ -780,7 +809,7 @@ impl Channels {
         Ok(ChannelView {
             name: channel.name.clone(),
             signing_key: channel.key.fingerprint().to_string(),
-            environments: self.environments.iter().map(|e| e.label.clone()).collect(),
+            environments: channel.streams.iter().map(|e| e.label.clone()).collect(),
             arches,
         })
     }
@@ -788,7 +817,7 @@ impl Channels {
     /// The packages an environment serves, with their provenance.
     pub fn contents(&self, channel: &str, env: &str, arch: &str) -> Result<Vec<PackageView>> {
         let channel = self.channel(channel)?;
-        let (_, env) = self.environment(env)?;
+        let (_, env) = channel.stream(env)?;
         let arch = find_arch(channel, arch)?;
         let current = self.current(arch, env)?;
         self.version_packages(arch, &current.version_id)
@@ -819,9 +848,10 @@ impl Channels {
     /// The `.repo` file for an environment, for a server reached at `base`.
     pub fn repo_file(&self, channel: &str, env: &str, base: &str) -> Result<String> {
         let channel = self.channel(channel)?;
-        let (_, env) = self.environment(env)?;
+        let (position, env) = channel.stream(env)?;
         let name = &channel.name;
-        let id = if env.label == "prod" { name.clone() } else { format!("{name}-{}", env.label) };
+        // The last stream is the one to live on: it has the channel's own name.
+        let id = if position + 1 == channel.streams.len() { name.clone() } else { format!("{name}-{}", env.label) };
         Ok(format!(
             "[{id}]\nname={name} ({env}) - $basearch\nbaseurl={base}/channels/{name}/{env}/$basearch/\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey={base}/channels/{name}/RPM-GPG-KEY-{name}\nmetadata_expire=300\n",
             env = env.label
@@ -832,7 +862,7 @@ impl Channels {
     /// before the current one are still found, under their own names.
     pub fn resolve(&self, channel: &str, env: &str, arch: &str, path: &str) -> Result<PathBuf> {
         let channel = self.channel(channel)?;
-        let (_, env) = self.environment(env)?;
+        let (_, env) = channel.stream(env)?;
         let arch = find_arch(channel, arch)?;
         let not_found = || Error::NotFound(format!("no such file: {path}"));
         // Only plain names: no "..", no empty segment, nothing hidden.
@@ -856,9 +886,9 @@ impl Channels {
     /// the signed repository, its provenance and a signed manifest of both.
     pub fn export(&self, channel: &str, env: &str, arch: &str) -> Result<Export> {
         let channel = self.channel(channel)?;
-        let (position, env) = self.environment(env)?;
+        let (position, env) = channel.stream(env)?;
         if position == 0 {
-            return Err(Error::Invalid("library is not promoted content: export test or prod".into()));
+            return Err(Error::Invalid(format!("{} is not promoted content: export a later stream", env.label)));
         }
         let arch = find_arch(channel, arch)?;
         let current = self.current(arch, env)?;
@@ -948,6 +978,18 @@ fn is_channel_name(name: &str) -> bool {
         && name.len() <= 64
         && !name.starts_with('-')
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Streams are parts of URLs and repository ids, so named as channels are.
+pub(crate) fn check_streams(streams: &[String]) -> anyhow::Result<()> {
+    anyhow::ensure!(!streams.is_empty(), "no streams");
+    for (i, stream) in streams.iter().enumerate() {
+        anyhow::ensure!(is_channel_name(stream), "a stream name is a-z, 0-9 and '-', not '{stream}'");
+        // They stand beside the streams in the APT view.
+        anyhow::ensure!(!matches!(stream.as_str(), "channel" | "arch"), "a stream cannot be named '{stream}'");
+        anyhow::ensure!(!streams[..i].contains(stream), "stream '{stream}' listed twice");
+    }
+    Ok(())
 }
 
 pub(crate) fn check_meta(meta: &UploadMeta) -> Result<()> {
@@ -1097,6 +1139,17 @@ mod tests {
         assert!(check_meta(&meta(&commit.to_uppercase(), "glennswest/ktest")).is_err());
         assert!(check_meta(&meta(commit, "")).is_err());
         assert!(check_meta(&meta(commit, "https://user:pw@host/x")).is_err());
+    }
+
+    #[test]
+    fn stream_lists() {
+        let check = |names: &[&str]| check_streams(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert!(check(&["dev", "stable"]).is_ok());
+        assert!(check(&["library", "test", "prod"]).is_ok());
+        let refused: [&[&str]; 5] = [&[], &["dev", "dev"], &["Dev"], &["a/b"], &["arch"]];
+        for bad in refused {
+            assert!(check(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

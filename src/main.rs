@@ -70,6 +70,9 @@ enum Command {
         /// Channels it is good for (default: all)
         #[arg(long, value_delimiter = ',')]
         channels: Vec<String>,
+        /// Source repositories its uploads may name, e.g. owner/name or owner/name* (default: any)
+        #[arg(long, value_delimiter = ',')]
+        source_repos: Vec<String>,
     },
 }
 
@@ -110,7 +113,9 @@ async fn main() -> anyhow::Result<()> {
         Command::Key { action } => stormstar::cli::handle_key(&config, action).await?,
         Command::Errata { action } => stormstar::cli::handle_errata(&config, action).await?,
         Command::Channel(args) => stormstar::cli_channel::handle(&config, args).await?,
-        Command::Token { name, can, channels } => stormstar::cli_channel::token(name, can, channels)?,
+        Command::Token { name, can, channels, source_repos } => {
+            stormstar::cli_channel::token(name, can, channels, source_repos)?
+        }
     }
 
     Ok(())

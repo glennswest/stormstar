@@ -17,6 +17,7 @@ struct Server {
     config: Config,
     uploader: String,
     promoter: String,
+    kernel_uploader: String,
     _dir: tempfile::TempDir,
 }
 
@@ -25,26 +26,34 @@ impl Server {
         let dir = tempfile::tempdir().unwrap();
         let (uploader, upload_hash) = new_token();
         let (promoter, promote_hash) = new_token();
+        let (kernel_uploader, kernel_hash) = new_token();
         let token = |name: &str, sha256, right| TokenConfig {
             name: name.into(),
             sha256,
             can: vec![right],
             channels: vec![],
+            source_repos: vec![],
         };
         let config = Config {
             data_dir: dir.path().to_str().unwrap().into(),
             max_upload_mib: 1,
-            channels: vec![ChannelConfig {
-                name: "storm-rust".into(),
-                arches: vec!["x86_64".into(), "aarch64".into()],
-                signing_key_file: None,
-                key_bits: 2048,
-            }],
-            tokens: vec![token("ci", upload_hash, Right::Upload), token("release", promote_hash, Right::Promote)],
+            channels: vec![
+                channel("storm-rust", &["x86_64", "aarch64"], &["library", "test", "prod"]),
+                channel("stormkernel", &["x86_64"], &["dev", "stable"]),
+            ],
+            tokens: vec![
+                token("ci", upload_hash, Right::Upload),
+                token("release", promote_hash, Right::Promote),
+                TokenConfig {
+                    channels: vec!["stormkernel".into()],
+                    source_repos: vec!["glennswest/stormkernel*".into()],
+                    ..token("stormkernel", kernel_hash, Right::Upload)
+                },
+            ],
             ..Config::default()
         };
         let app = stormstar::server::app(config.clone()).unwrap();
-        Self { app, config, uploader, promoter, _dir: dir }
+        Self { app, config, uploader, promoter, kernel_uploader, _dir: dir }
     }
 
     async fn send(&self, request: Request<Body>) -> (StatusCode, Vec<u8>) {
@@ -69,12 +78,21 @@ impl Server {
     }
 
     async fn upload_as(&self, token: &str, rpm: &[u8], sha256: &str, commit: &str) -> (StatusCode, Value) {
-        let uri = format!(
-            "/api/v1/channels/storm-rust/packages?sha256={sha256}&source_repo=glennswest/demo&source_commit={commit}&build_id=b1"
-        );
-        let request = Request::post(uri)
+        let query = format!("sha256={sha256}&source_repo=glennswest/demo&source_commit={commit}&build_id=b1");
+        self.post(token, &format!("storm-rust/packages?{query}"), rpm.to_vec()).await
+    }
+
+    /// A kernel package, from the project's own token.
+    async fn upload_kernel(&self, rpm: &[u8], source_repo: &str) -> (StatusCode, Value) {
+        let query = format!("sha256={}&source_repo={source_repo}&source_commit={COMMIT}", sha(rpm));
+        self.post(&self.kernel_uploader, &format!("stormkernel/packages?{query}"), rpm.to_vec()).await
+    }
+
+    async fn post(&self, token: &str, path: &str, body: Vec<u8>) -> (StatusCode, Value) {
+        let request = Request::post(format!("/api/v1/channels/{path}"))
             .header("authorization", format!("Bearer {token}"))
-            .body(Body::from(rpm.to_vec()))
+            .header("content-type", "application/json")
+            .body(Body::from(body))
             .unwrap();
         let (status, body) = self.send(request).await;
         (status, serde_json::from_slice(&body).unwrap())
@@ -85,13 +103,7 @@ impl Server {
     }
 
     async fn promote_as(&self, token: &str, body: Value) -> (StatusCode, Value) {
-        let request = Request::post("/api/v1/channels/storm-rust/promote")
-            .header("authorization", format!("Bearer {token}"))
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap();
-        let (status, body) = self.send(request).await;
-        (status, serde_json::from_slice(&body).unwrap())
+        self.post(token, "storm-rust/promote", body.to_string().into_bytes()).await
     }
 
     async fn promote(&self, body: Value) -> (StatusCode, Value) {
@@ -100,10 +112,14 @@ impl Server {
 
     /// The repository an environment serves, its signature and checksums checked.
     async fn repository(&self, env: &str, arch: &str) -> Vec<repodata::PrimaryPackage> {
-        let root = format!("/channels/storm-rust/{env}/{arch}");
+        self.repository_of("storm-rust", env, arch).await
+    }
+
+    async fn repository_of(&self, channel: &str, env: &str, arch: &str) -> Vec<repodata::PrimaryPackage> {
+        let root = format!("/channels/{channel}/{env}/{arch}");
         let repomd = self.ok(&format!("{root}/repodata/repomd.xml")).await;
         let signature = self.ok(&format!("{root}/repodata/repomd.xml.asc")).await;
-        let key = self.ok("/channels/storm-rust/RPM-GPG-KEY-storm-rust").await;
+        let key = self.ok(&format!("/channels/{channel}/RPM-GPG-KEY-{channel}")).await;
         let text = |b: &[u8]| String::from_utf8(b.to_vec()).unwrap();
         signing::verify_detached(&text(&key), &text(&signature), &repomd).unwrap();
         let mut changed = repomd.clone();
@@ -121,6 +137,17 @@ impl Server {
             }
         }
         primary
+    }
+}
+
+fn channel(name: &str, arches: &[&str], streams: &[&str]) -> ChannelConfig {
+    let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
+    ChannelConfig {
+        name: name.into(),
+        arches: owned(arches),
+        streams: owned(streams),
+        signing_key_file: None,
+        key_bits: 2048,
     }
 }
 
@@ -258,6 +285,91 @@ async fn a_version_goes_library_test_prod() {
     assert_eq!(status, StatusCode::CONFLICT);
     let (_, same) = s.promote(json!({ "to": "prod", "arch": "x86_64", "version": 2 })).await;
     assert_eq!((&same[0]["changed"], &same[0]["serial"]), (&json!(false), &json!(3)));
+}
+
+#[tokio::test]
+async fn a_build_is_in_dev_at_once_and_in_stable_when_promoted() {
+    let s = Server::start();
+    assert!(s.repository_of("stormkernel", "dev", "x86_64").await.is_empty());
+    let first = rpm("stormkernel-module-ahci", "1.0", "x86_64");
+    let (status, answer) = s.upload_kernel(&first, "glennswest/stormkernel-ahci").await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!(answer["package"]["source_repo"], "glennswest/stormkernel-ahci");
+    assert_eq!(answer["package"]["upload_sha256"], sha(&first));
+    let dev = s.repository_of("stormkernel", "dev", "x86_64").await;
+    assert_eq!(dev.len(), 1);
+    assert_eq!(s.get("/channels/stormkernel/stable/x86_64/repodata/repomd.xml").await.0, StatusCode::NOT_FOUND);
+
+    let promote = |to: &str| json!({ "to": to }).to_string().into_bytes();
+    let (status, _) = s.post(&s.kernel_uploader, "stormkernel/promote", promote("stable")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, moved) = s.post(&s.promoter, "stormkernel/promote", promote("stable")).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!((&moved[0]["environment"], &moved[0]["version"]), (&json!("stable"), &json!(2)));
+    // Its streams are its own, and so are the other channel's.
+    assert_eq!(s.post(&s.promoter, "stormkernel/promote", promote("dev")).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(s.post(&s.promoter, "stormkernel/promote", promote("prod")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(s.promote(json!({ "to": "stable" })).await.0, StatusCode::NOT_FOUND);
+
+    s.upload_kernel(&rpm("stormkernel-module-ahci", "1.1", "x86_64"), "glennswest/stormkernel").await;
+    assert_eq!(s.repository_of("stormkernel", "dev", "x86_64").await.len(), 2);
+    assert_eq!(s.repository_of("stormkernel", "stable", "x86_64").await.len(), 1);
+    assert_eq!(s.get("/api/v1/channels/stormkernel/export/dev/x86_64").await.0, StatusCode::BAD_REQUEST);
+    s.ok("/api/v1/channels/stormkernel/export/stable/x86_64").await;
+
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+    let dev = text(s.ok("/channels/stormkernel/dev.repo").await);
+    assert!(dev.starts_with("[stormkernel-dev]\n"), "{dev}");
+    assert!(dev.contains("/channels/stormkernel/dev/$basearch/\n"), "{dev}");
+    assert!(dev.contains("gpgkey=http://star.example:8585/channels/stormkernel/RPM-GPG-KEY-stormkernel\n"), "{dev}");
+    let stable = text(s.ok("/channels/stormkernel/stable.repo").await);
+    assert!(stable.starts_with("[stormkernel]\n"), "{stable}");
+    assert_eq!(s.json("/api/v1/channels/stormkernel").await["environments"], json!(["dev", "stable"]));
+
+    // The APT half has the same streams.
+    let apt = s.json("/api/v1/channels/stormkernel/deb").await;
+    assert_eq!((&apt[0]["dev"]["version"], &apt[0]["stable"]), (&json!(1), &Value::Null));
+    s.post(&s.promoter, "stormkernel/deb/promote", promote("stable")).await;
+    let apt = s.json("/api/v1/channels/stormkernel/deb").await;
+    assert_eq!(apt[0]["stable"]["version"], 1);
+    s.ok("/apt/channels/stormkernel/stable/x86_64/dists/stormkernel/Release").await;
+}
+
+#[tokio::test]
+async fn a_project_token_is_held_to_its_channel_and_sources() {
+    let s = Server::start();
+    let package = rpm("demo", "1.0", "x86_64");
+    assert_eq!(s.upload_kernel(&package, "glennswest/sqlair").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(s.upload_as(&s.kernel_uploader, &package, &sha(&package), COMMIT).await.0, StatusCode::FORBIDDEN);
+    assert!(s.repository_of("stormkernel", "dev", "x86_64").await.is_empty());
+    let deb = format!("stormkernel/deb/packages?sha256={}&source_repo=glennswest/sqlair&source_commit={COMMIT}", sha(b"x"));
+    assert_eq!(s.post(&s.kernel_uploader, &deb, b"x".to_vec()).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn the_first_stream_of_a_channel_cannot_change() {
+    let mut s = Server::start();
+    s.app = Router::new(); // closes the database
+    let mut config = s.config.clone();
+    config.channels[1].streams = vec!["edge".into(), "stable".into()];
+    let error = format!("{:#}", stormstar::server::app(config).unwrap_err());
+    assert!(error.contains("first stream"), "{error}");
+}
+
+/// `deploy/stormstar.toml` is what the image and the forge1 pod run with.
+#[test]
+fn the_shipped_configuration_opens_its_channels() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::from_file(concat!(env!("CARGO_MANIFEST_DIR"), "/deploy/stormstar.toml")).unwrap();
+    config.data_dir = dir.path().to_str().unwrap().into();
+    for c in &mut config.channels {
+        c.key_bits = 2048;
+    }
+    for name in ["stormkernel", "stormdesk", "sqlair"] {
+        let c = config.channels.iter().find(|c| c.name == name).unwrap();
+        assert_eq!((c.arches.clone(), c.streams.clone()), (vec!["x86_64".to_string()], vec!["dev".to_string(), "stable".to_string()]));
+    }
+    stormstar::server::app(config).unwrap();
 }
 
 #[tokio::test]

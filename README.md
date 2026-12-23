@@ -4,7 +4,7 @@ Lightweight RPM and APT content management for edge deployments. Single static R
 
 ## Features
 
-- **Channels of our own packages**: authenticated RPM and deb upload with source commit and sha256, signed repository metadata, Library → Test → Prod for x86_64 and aarch64, and signed exports for the public upstream ([docs/channels.md](docs/channels.md), [export format](docs/export-format.md))
+- **Channels of our own packages**: authenticated RPM and deb upload with source commit and sha256, signed repository metadata, Library → Test → Prod or `dev` → `stable` streams for each channel, and signed exports for the public upstream ([docs/channels.md](docs/channels.md), [export format](docs/export-format.md))
 - **RPM repository sync** from upstream mirrors (repomd.xml, primary.xml.gz, updateinfo.xml)
 - **APT (Deb) repository sync** from upstream mirrors (Release, Packages.gz per component/arch)
 - Standalone errata sync — re-fetch errata across all synced RPM repos independently
@@ -40,7 +40,8 @@ StormCOS builds the x86_64 and aarch64 golden from this repository. The
 component config is [deploy/stormstar.toml](deploy/stormstar.toml); data belongs
 on its kept `stormstar-data` volume. The forge1 pod deployment program is
 [deploy/forge1.py](deploy/forge1.py). It takes a digest pinned image, a forge CA
-signed TLS pair for forge1's IP, and separate upload and promotion token files.
+signed TLS pair for forge1's IP, an upload token file for each project that
+publishes, and a promotion token file.
 It applies the Namespace, PVC, Secret, ConfigMap, Deployment and Service through
 forge1's apiserver.
 
@@ -127,6 +128,11 @@ stormstar channel --url https://stormstar.example:8443 --token-file ci.token \
 stormstar channel promote storm-rust --to test
 stormstar channel export storm-rust prod x86_64 --out storm-rust.tar
 ```
+
+The channels are `storm-rust`, and for development `stormkernel`, `stormdesk`
+and `sqlair`. On forge1, once the pod is applied, a host's repository file is
+`https://192.168.31.203:8585/channels/<channel>/<stream>.repo` and the
+channel's key `https://192.168.31.203:8585/channels/<channel>/RPM-GPG-KEY-<channel>`.
 
 ## API
 

@@ -37,9 +37,31 @@ impl Tokens {
         Ok(Self(tokens))
     }
 
+    /// The name of the token a request carries, when it may upload packages
+    /// built from `source_repo` to `channel`: a project's token cannot say
+    /// that its package came from another project.
+    pub fn check_upload(&self, headers: &HeaderMap, channel: &str, source_repo: &str) -> Result<String, AppError> {
+        let token = self.authorize(headers, Right::Upload, channel)?;
+        let admits = |allowed: &String| match allowed.strip_suffix('*') {
+            Some(start) => source_repo.starts_with(start),
+            None => source_repo == allowed,
+        };
+        if !token.source_repos.is_empty() && !token.source_repos.iter().any(admits) {
+            return Err(AppError::forbidden(format!(
+                "token '{}' may not upload packages built from '{source_repo}'",
+                token.name
+            )));
+        }
+        Ok(token.name.clone())
+    }
+
     /// The name of the token a request carries, when it holds `right` on
     /// `channel`.
     pub fn check(&self, headers: &HeaderMap, right: Right, channel: &str) -> Result<String, AppError> {
+        Ok(self.authorize(headers, right, channel)?.name.clone())
+    }
+
+    fn authorize(&self, headers: &HeaderMap, right: Right, channel: &str) -> Result<&TokenConfig, AppError> {
         let sent = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -71,7 +93,7 @@ impl Tokens {
                 }
             )));
         }
-        Ok(token.name.clone())
+        Ok(token)
     }
 }
 
@@ -119,6 +141,7 @@ mod tests {
             sha256,
             can: vec![Right::Upload],
             channels: vec!["storm-rust".into()],
+            source_repos: vec![],
         }])
         .unwrap();
         let status = |h: &HeaderMap, right, channel| tokens.check(h, right, channel).map_err(|e| e.status.as_u16());
@@ -130,8 +153,31 @@ mod tests {
     }
 
     #[test]
+    fn a_project_uploads_only_what_it_built() {
+        let (token, sha256) = new_token();
+        let tokens = Tokens::new(&[TokenConfig {
+            name: "stormkernel".into(),
+            sha256,
+            can: vec![Right::Upload],
+            channels: vec!["stormkernel".into()],
+            source_repos: vec!["glennswest/stormkernel*".into(), "glennswest/tools".into()],
+        }])
+        .unwrap();
+        let status = |channel, repo| {
+            tokens.check_upload(&bearer(&token), channel, repo).map_err(|e| e.status.as_u16())
+        };
+        for repo in ["glennswest/stormkernel", "glennswest/stormkernel-net", "glennswest/tools"] {
+            assert_eq!(status("stormkernel", repo), Ok("stormkernel".to_string()), "{repo}");
+        }
+        for repo in ["glennswest/sqlair", "glennswest/tools2", "x/glennswest/stormkernel", ""] {
+            assert_eq!(status("stormkernel", repo), Err(403), "{repo}");
+        }
+        assert_eq!(status("sqlair", "glennswest/stormkernel"), Err(403));
+    }
+
+    #[test]
     fn a_bad_hash_is_refused() {
-        let token = TokenConfig { name: "x".into(), sha256: "abc".into(), can: vec![], channels: vec![] };
+        let token = TokenConfig { name: "x".into(), sha256: "abc".into(), can: vec![], channels: vec![], source_repos: vec![] };
         assert!(Tokens::new(&[token]).is_err());
     }
 }

@@ -37,7 +37,7 @@ enum ChannelAction {
         #[arg(long, value_enum, default_value_t = Format::Rpm)]
         format: Format,
     },
-    /// Publish RPMs or debs to Library; RPMs are signed, debs get signed APT metadata
+    /// Publish RPMs or debs to the channel's first stream (library, dev); RPMs are signed, debs get signed APT metadata
     Upload {
         name: String,
         #[arg(required = true)]
@@ -52,10 +52,10 @@ enum ChannelAction {
         #[arg(long, default_value = "")]
         build_id: String,
     },
-    /// Move test or prod to a version the environment before it has served
+    /// Move a later stream (test, prod, stable) to a version the one before it has served
     Promote {
         name: String,
-        /// test or prod
+        /// The stream to move, e.g. test, prod or stable
         #[arg(long)]
         to: String,
         /// One architecture (default: all)
@@ -133,13 +133,13 @@ pub async fn handle(config: &Config, args: ChannelArgs) -> Result<()> {
     }
 }
 
-pub fn token(name: String, can: Vec<Right>, channels: Vec<String>) -> Result<()> {
+pub fn token(name: String, can: Vec<Right>, channels: Vec<String>, source_repos: Vec<String>) -> Result<()> {
     #[derive(serde::Serialize)]
     struct Stanza {
         tokens: Vec<TokenConfig>,
     }
     let (token, sha256) = crate::auth::new_token();
-    let stanza = Stanza { tokens: vec![TokenConfig { name, sha256, can, channels }] };
+    let stanza = Stanza { tokens: vec![TokenConfig { name, sha256, can, channels, source_repos }] };
     eprintln!("The token, shown once. Give it to its holder as a file:");
     println!("{token}");
     eprintln!("\nAdd this to the server's configuration:\n\n{}", toml::to_string(&stanza)?);

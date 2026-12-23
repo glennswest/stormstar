@@ -8,7 +8,8 @@ GET /api/v1/channels/storm-rust/export/prod/x86_64   → application/x-tar
 ```
 
 The `X-Stormstar-Version` and `X-Stormstar-Serial` headers repeat the manifest.
-Library cannot be exported: it has not been promoted.
+A channel's first stream (`library`, or `dev`) cannot be exported: it has not
+been promoted.
 
 ```
 storm-rust/x86_64/export.json                      the manifest, first in the tar

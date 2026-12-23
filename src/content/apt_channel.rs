@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::channel::{check_meta, Error, UploadMeta};
+use super::channel::{check_meta, check_streams, Error, UploadMeta};
 use super::channel::Export;
 use super::signing::ChannelKey;
 use super::snapshot::{link_or_copy, sync_dir, write_synced};
@@ -65,6 +65,8 @@ pub struct AptChannels {
 struct AptChannel {
     name: String,
     arches: Vec<String>,
+    /// In order; never empty. Uploads are published in the first.
+    streams: Vec<String>,
     key: ChannelKey,
 }
 
@@ -80,9 +82,9 @@ pub struct AptView {
     pub channel: String,
     pub arch: String,
     pub signing_key: String,
-    pub library: Option<AptPromotion>,
-    pub test: Option<AptPromotion>,
-    pub prod: Option<AptPromotion>,
+    /// Stream → what it serves.
+    #[serde(flatten)]
+    pub streams: BTreeMap<String, Option<AptPromotion>>,
 }
 
 impl AptChannels {
@@ -91,6 +93,8 @@ impl AptChannels {
         std::fs::create_dir_all(&root)?;
         let mut channels = Vec::new();
         for c in &config.channels {
+            check_streams(&c.streams).with_context(|| format!("channel '{}'", c.name))?;
+            let first = &c.streams[0];
             let path = c.signing_key_file.as_ref().map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(&config.data_dir).join("keys").join(format!("{}.asc", c.name)));
             let key = ChannelKey::load_or_generate(&path, &c.name, c.key_bits)?;
@@ -103,13 +107,18 @@ impl AptChannels {
                     stage(&dir, &c.name, arch, &empty, &key)?;
                     let mut index = Index::default();
                     index.versions.push(empty);
-                    index.promotions.insert("library".into(), vec![AptPromotion {
+                    index.promotions.insert(first.clone(), vec![AptPromotion {
                         version: 1, serial: 1, promoted_at: chrono::Utc::now().to_rfc3339(), promoted_by: "stormstar".into(),
                     }]);
                     save(&dir, &index)?;
+                } else {
+                    anyhow::ensure!(
+                        index.promotions.contains_key(first),
+                        "channel '{}' was made with another first stream than '{first}': that cannot change", c.name
+                    );
                 }
             }
-            channels.push(AptChannel { name: c.name.clone(), arches: c.arches.clone(), key });
+            channels.push(AptChannel { name: c.name.clone(), arches: c.arches.clone(), streams: c.streams.clone(), key });
         }
         Ok(Self { root, channels, write: Mutex::new(()) })
     }
@@ -169,8 +178,8 @@ impl AptChannels {
                 let version = Version { id: Uuid::new_v4().to_string(), number: index.versions.last().map_or(1, |v| v.number + 1), packages: packages.clone() };
                 stage(&dir, channel, &arch, &version, &c.key)?;
                 index.packages = packages;
-                let serial = index.promotions.get("library").and_then(|p| p.last()).map_or(1, |p| p.serial + 1);
-                index.promotions.entry("library".into()).or_default().push(AptPromotion {
+                let serial = index.promotions.get(&c.streams[0]).and_then(|p| p.last()).map_or(1, |p| p.serial + 1);
+                index.promotions.entry(c.streams[0].clone()).or_default().push(AptPromotion {
                     version: version.number,
                     serial,
                     promoted_at: chrono::Utc::now().to_rfc3339(), promoted_by: "stormstar".into(),
@@ -187,7 +196,11 @@ impl AptChannels {
     pub fn promote(&self, channel: &str, to: &str, arch: Option<&str>, version: Option<u32>, by: &str)
         -> std::result::Result<BTreeMap<String, AptPromotion>, Error> {
         let c = self.channel(channel)?;
-        let prior = match to { "test" => "library", "prod" => "test", _ => return Err(Error::Invalid("promote to test or prod".into())) };
+        let prior = match c.streams.iter().position(|s| s == to) {
+            Some(0) => return Err(Error::Invalid(format!("{to} is what uploads publish to: promote to a later stream"))),
+            Some(i) => &c.streams[i - 1],
+            None => return Err(Error::NotFound(format!("no environment '{to}' in channel '{channel}': {}", c.streams.join(", ")))),
+        };
         if version.is_some() && arch.is_none() {
             return Err(Error::Invalid("name the architecture when choosing a version".into()));
         }
@@ -226,9 +239,10 @@ impl AptChannels {
         let mut out = Vec::new();
         for arch in &c.arches {
             let i = load(&self.dir(channel, arch))?;
-            let last = |env: &str| i.promotions.get(env).and_then(|v| v.last()).cloned();
-            out.push(AptView { channel: channel.into(), arch: arch.clone(), signing_key: c.key.fingerprint().into(),
-                library: last("library"), test: last("test"), prod: last("prod") });
+            let streams = c.streams.iter()
+                .map(|s| (s.clone(), i.promotions.get(s).and_then(|v| v.last()).cloned()))
+                .collect();
+            out.push(AptView { channel: channel.into(), arch: arch.clone(), signing_key: c.key.fingerprint().into(), streams });
         }
         Ok(out)
     }
@@ -244,9 +258,9 @@ impl AptChannels {
     }
 
     pub fn export(&self, channel: &str, env: &str, arch: &str) -> std::result::Result<Export, Error> {
-        if env == "library" { return Err(Error::Invalid("export test or prod".into())); }
-        let dir = self.checked_dir(channel, env, arch)?;
         let c = self.channel(channel)?;
+        if env == c.streams[0] { return Err(Error::Invalid(format!("{env} is not promoted content: export a later stream"))); }
+        let dir = self.checked_dir(channel, env, arch)?;
         let i = load(&dir)?;
         let version = current(&i, env)?;
         let serial = i.promotions.get(env).and_then(|p| p.last()).context("missing promotion")?.serial;
@@ -308,7 +322,7 @@ impl AptChannels {
 
     fn checked_dir(&self, channel: &str, env: &str, arch: &str) -> std::result::Result<PathBuf, Error> {
         let c = self.channel(channel)?;
-        if !c.arches.iter().any(|a| a == arch) || !matches!(env, "library" | "test" | "prod") {
+        if !c.arches.iter().any(|a| a == arch) || !c.streams.iter().any(|s| s == env) {
             return Err(Error::NotFound("no such APT channel path".into()));
         }
         Ok(self.dir(channel, arch))

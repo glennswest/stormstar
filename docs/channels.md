@@ -21,6 +21,23 @@ upload → Library → Test → Prod → export → stormchannel (the public ups
   changes nothing (a retry is safe); anything else under its name is refused
   with 409. Raise the release instead.
 
+## The channels
+
+| Channel | For | Architectures | Streams |
+|---|---|---|---|
+| `storm-rust` | the packages stormchannel publishes | x86_64, aarch64 | `library` → `test` → `prod` |
+| `stormkernel` | the kernel and its signed modules | x86_64 | `dev` → `stable` |
+| `stormdesk` | the desktop and its apps | x86_64 | `dev` → `stable` |
+| `sqlair` | SQLAir's library, CLI and tools | x86_64 | `dev` → `stable` |
+
+They are configured in [deploy/stormstar.toml](../deploy/stormstar.toml), which
+the image and the forge1 pod both use. A channel's **streams** are its
+environments, in order: an upload is in the first at once (so every passing
+build that uploads is in `dev`), and each later one moves only on a promotion.
+Library, Test and Prod below are `storm-rust`'s; in a channel with `dev` and
+`stable`, read `dev` for Library and `stable` for Prod. The first stream of a
+channel cannot be changed once the channel exists: the start is refused.
+
 ## Set it up
 
 ```toml
@@ -28,11 +45,22 @@ upload → Library → Test → Prod → export → stormchannel (the public ups
 name = "storm-rust"
 arches = ["x86_64", "aarch64"]
 
+[[channels]]
+name = "sqlair"
+arches = ["x86_64"]
+streams = ["dev", "stable"]          # default: library, test, prod
+
 [[tokens]]
-name = "ci"
-sha256 = "<from `stormstar token --name ci --can upload`>"
+name = "sqlair"
+sha256 = "<from `stormstar token --name sqlair --can upload`>"
 can = ["upload"]
+channels = ["sqlair"]                # default: all
+source_repos = ["glennswest/sqlair"] # default: any; "owner/prefix*" admits all that start so
 ```
+
+Give each project a token of its own, held to its channel and to the source
+repositories its packages may name: an upload that names another is refused
+with 403. `stormstar token` takes `--channels` and `--source-repos` for them.
 
 `stormstar token` prints the token on stdout, once, and the stanza on stderr.
 The server only ever knows the hash. Keep `upload` and `promote` in different
@@ -66,6 +94,17 @@ stormstar channel promote storm-rust --format deb --to prod
 stormstar channel list
 ```
 
+A project's build, after it passes, and the promotion of what it uploaded:
+
+```bash
+stormstar channel upload stormkernel stormkernel-*.rpm \
+  --source-repo glennswest/stormkernel --source-commit "$(git rev-parse HEAD)" --build-id "$BUILD"
+stormstar channel promote stormkernel --to stable
+```
+
+Each answer names the package, its commit and its sha256, as sent
+(`upload_sha256`) and as served, signed (`sha256`).
+
 An environment can only be given a version that the one before it has served.
 Without `--arch`, every architecture moves or none does.
 
@@ -88,6 +127,18 @@ are both checked against the channel's key. dnf shows the key's fingerprint the
 first time: compare it with `signing_key` in `stormstar channel list`.
 `test.repo` and `library.repo` follow the earlier environments.
 
+For `stormkernel`, `stormdesk` and `sqlair` the files are `dev.repo` (the
+repository id `stormkernel-dev`) and `stable.repo` (`stormkernel`):
+
+```bash
+sudo curl -o /etc/yum.repos.d/stormkernel-dev.repo http://stormstar.example:8585/channels/stormkernel/dev.repo
+sudo dnf --refresh install stormkernel-module-ahci
+```
+
+Each channel's key is at `/channels/<name>/RPM-GPG-KEY-<name>`, the address for
+`gpgkey=`; it stays the same over restarts and upgrades. `stable` answers 404
+until the first promotion.
+
 ## Install debs from it
 
 APT reads a separate repository for each architecture. The channel's armored
@@ -108,8 +159,13 @@ promotion and export in `stormstar channel`.
 The forge1 RPM file URL, once deployed, is
 `https://192.168.31.203:8585/channels/storm-rust/prod.repo`; its key is
 `https://192.168.31.203:8585/channels/storm-rust/RPM-GPG-KEY-storm-rust`.
-The deployment uses separate `stormcentral-build` (upload only) and
-`stormstar-release` (promotion only) token hashes in its config.
+The other channels are beside it, e.g.
+`https://192.168.31.203:8585/channels/stormkernel/dev.repo`.
+
+`deploy/forge1.py` takes an upload token for each project that publishes
+(`--upload-token stormkernel=FILE`, and the same for `stormdesk`, `sqlair` and
+`stormcentral-build`, which is `storm-rust`'s) and one promotion token,
+`stormstar-release`, for all four channels. It writes only their hashes.
 
 ## API
 

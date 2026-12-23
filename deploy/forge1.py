@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Install StormStar on forge1 through its apiserver, from an image digest.
 
-The operator supplies the forge CA signed service pair and two scoped token
-files. This program stores only their hashes in the pod's ConfigMap and never
-prints a credential. It updates only the StormStar namespace.
+The operator supplies the forge CA signed service pair, an upload token file for
+each project that publishes and one promotion token file. This program stores
+only the tokens' hashes in the pod's ConfigMap and never prints a credential.
+The channels are those of deploy/stormstar.toml. It updates only the StormStar
+namespace.
 """
 import argparse
 import base64
@@ -15,6 +17,53 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
+
+
+URL = 'https://192.168.31.203:8585'
+SHIPPED = pathlib.Path(__file__).resolve().parent / 'stormstar.toml'
+# Who uploads: the channel, and the source repositories its packages may name.
+# The kernel's build packages the modules of its sibling repositories.
+UPLOADERS = {
+    'stormcentral-build': ('storm-rust', []),
+    'stormkernel': ('stormkernel', ['glennswest/stormkernel*']),
+    'stormdesk': ('stormdesk', ['glennswest/stormdesk*']),
+    'sqlair': ('sqlair', ['glennswest/sqlair']),
+}
+
+
+def server_config(uploads, promote):
+    """The pod's stormstar.toml. `uploads` is uploader name -> token."""
+    if not uploads:
+        raise ValueError('no upload token')
+    for name in uploads:
+        if name not in UPLOADERS:
+            raise ValueError(f"unknown uploader '{name}': {', '.join(UPLOADERS)}")
+    tokens = [*uploads.values(), promote]
+    if not all(tokens) or len(set(tokens)) != len(tokens):
+        raise ValueError('every token must be nonempty and different from the others')
+    out = [
+        f'public_url = "{URL}"', SHIPPED.read_text(),
+        '[tls]', 'cert = "/etc/stormstar/tls/tls.crt"', 'key = "/etc/stormstar/tls/tls.key"',
+    ]
+
+    def token(name, value, right, channels, repos):
+        out.extend([
+            '[[tokens]]', f'name = "{name}"', f'sha256 = "{hashlib.sha256(value.encode()).hexdigest()}"',
+            f'can = ["{right}"]', f'channels = {json.dumps(channels)}', f'source_repos = {json.dumps(repos)}',
+        ])
+
+    for name, value in uploads.items():
+        channel, repos = UPLOADERS[name]
+        token(name, value, 'upload', [channel], repos)
+    token('stormstar-release', promote, 'promote', [channel for channel, _ in UPLOADERS.values()], [])
+    return '\n'.join(out) + '\n'
+
+
+def upload_token(value):
+    name, separator, path = value.partition('=')
+    if not separator or name not in UPLOADERS:
+        raise argparse.ArgumentTypeError(f"NAME=FILE, NAME one of {', '.join(UPLOADERS)}")
+    return name, pathlib.Path(path)
 
 
 def resource(kind, name, spec=None, data=None):
@@ -68,41 +117,26 @@ def main():
     parser.add_argument('--api-token-file', type=pathlib.Path)
     parser.add_argument('--tls-cert', required=True, type=pathlib.Path)
     parser.add_argument('--tls-key', required=True, type=pathlib.Path)
-    parser.add_argument('--upload-token-file', required=True, type=pathlib.Path)
+    parser.add_argument('--upload-token', required=True, action='append', type=upload_token, metavar='NAME=FILE',
+                        help=f"once for each project that publishes: {', '.join(UPLOADERS)}")
     parser.add_argument('--promote-token-file', required=True, type=pathlib.Path)
     args = parser.parse_args()
     context = ssl.create_default_context(cafile=args.api_ca)
     token = args.api_token_file.read_text().strip() if args.api_token_file else None
-    upload = args.upload_token_file.read_text().strip()
-    promote = args.promote_token_file.read_text().strip()
-    if not upload or not promote or upload == promote:
-        parser.error('upload and promote tokens must be distinct and nonempty')
+    if len({name for name, _ in args.upload_token}) != len(args.upload_token):
+        parser.error('an uploader is named twice')
+    try:
+        config = server_config(
+            {name: path.read_text().strip() for name, path in args.upload_token},
+            args.promote_token_file.read_text().strip(),
+        )
+    except ValueError as error:
+        parser.error(str(error))
     cert = args.tls_cert.read_bytes()
     key = args.tls_key.read_bytes()
     ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_cert_chain(args.tls_cert, args.tls_key)
     subprocess.run(['openssl', 'verify', '-CAfile', str(args.service_ca), str(args.tls_cert)], check=True)
     subprocess.run(['openssl', 'x509', '-in', str(args.tls_cert), '-noout', '-checkip', '192.168.31.203'], check=True)
-    config = f'''listen = "0.0.0.0:8585"
-data_dir = "/var/lib/stormstar"
-public_url = "https://192.168.31.203:8585"
-organization = "StormCOS"
-[tls]
-cert = "/etc/stormstar/tls/tls.crt"
-key = "/etc/stormstar/tls/tls.key"
-[[channels]]
-name = "storm-rust"
-arches = ["x86_64", "aarch64"]
-[[tokens]]
-name = "stormcentral-build"
-sha256 = "{hashlib.sha256(upload.encode()).hexdigest()}"
-can = ["upload"]
-channels = ["storm-rust"]
-[[tokens]]
-name = "stormstar-release"
-sha256 = "{hashlib.sha256(promote.encode()).hexdigest()}"
-can = ["promote"]
-channels = ["storm-rust"]
-'''
     base = args.api.rstrip('/')
     apply(base, context, token, '/api/v1/namespaces', {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': 'stormstar'}})
     namespace = '/api/v1/namespaces/stormstar'
@@ -115,7 +149,7 @@ channels = ["storm-rust"]
     })
     apply(base, context, token, namespace + '/persistentvolumeclaims', resource('PersistentVolumeClaim', 'stormstar-data', {
         'accessModes': ['ReadWriteOnce'], 'storageClassName': 'stormblock-fast',
-        'resources': {'requests': {'storage': '10Gi'}},
+        'resources': {'requests': {'storage': '64Gi'}},
     }))
     labels = {'app.kubernetes.io/name': 'stormstar'}
     pod = {
@@ -128,7 +162,9 @@ channels = ["storm-rust"]
                 'args': ['--config', '/etc/stormstar/stormstar.toml', 'serve'],
                 'ports': [{'containerPort': 8585, 'name': 'https'}],
                 'readinessProbe': {'httpGet': {'path': '/healthz', 'port': 8585, 'scheme': 'HTTPS'}, 'periodSeconds': 10},
-                'livenessProbe': {'httpGet': {'path': '/healthz', 'port': 8585, 'scheme': 'HTTPS'}, 'periodSeconds': 30},
+                'livenessProbe': {'httpGet': {'path': '/healthz', 'port': 8585, 'scheme': 'HTTPS'},
+                                  # The first start makes a 4096-bit key for every channel.
+                                  'initialDelaySeconds': 180, 'periodSeconds': 30},
                 'volumeMounts': [
                     {'name': 'config', 'mountPath': '/etc/stormstar/stormstar.toml', 'subPath': 'stormstar.toml', 'readOnly': True},
                     {'name': 'tls', 'mountPath': '/etc/stormstar/tls', 'readOnly': True},
