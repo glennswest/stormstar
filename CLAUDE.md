@@ -29,7 +29,7 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 ## Work plan
 ### #20: retention and whole-build uploads
 - [x] `keep_builds` per channel, crash-safe removal, retired names stay taken; a build's packages as one version (RPM and deb)
-- [ ] One build and test round, then request the component image
+- [x] One build and test round (passed at `af721ad`), then request the component image
 
 ### #19: stormkernel, stormdesk and sqlair channels
 - [x] Streams per channel (`dev` → `stable`), project tokens held to their sources, the three channels in `deploy/stormstar.toml`, `deploy/forge1.py` with a token a project
