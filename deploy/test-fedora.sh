@@ -85,6 +85,9 @@ if install never gimp; then echo "gimp was never fetched"; exit 1; fi
 echo "gimp, never asked for, does not install: right"
 
 echo "== stormdnf, no network"
+# A container's /sys, as in stormdnf's own tests: it stops at Fedora's signed
+# files if /sys has an IMA policy that this user may not read.
+mount -t sysfs sysfs /sys
 config="$work/images/channels"
 mkdir -p "$config/etc/yum.repos.d" "$config/etc/pki/rpm-gpg"
 key=etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-43
