@@ -6,7 +6,7 @@ Cloudflare store (stormchannel) mirrors what is promoted here, and nothing is
 published there from anywhere else.
 
 ## Version
-Current: **0.6.1**. The one location is `Cargo.toml` (the binary and the health
+Current: **0.7.0**. The one location is `Cargo.toml` (the binary and the health
 route read `CARGO_PKG_VERSION`), plus `Cargo.lock` and this line.
 
 ## Layout

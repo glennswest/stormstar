@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [v0.7.0] — 2026-12-23
+
 ### Added
 - **Channels `stormkernel`, `stormdesk` and `sqlair` (#19)**, x86_64, each with a `dev` stream that has every upload at once and a `stable` stream that moves on a promotion. A channel's `streams` are configured; the default stays Library → Test → Prod. The first one cannot change once the channel exists
 - **Upload tokens held to a project (#19)**: `source_repos` on a token names the source repositories its uploads may claim; `stormstar token --source-repos`
