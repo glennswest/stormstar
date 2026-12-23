@@ -100,7 +100,17 @@ arch = "x86_64"
 B
 tmp/stormdnf/out/stormdnf lock "$work/images/demo.toml"
 mkdir "$work/composed"
-tmp/stormdnf/out/stormdnf --installroot "$work/composed" compose "$work/images/demo.toml"
+if ! tmp/stormdnf/out/stormdnf --installroot "$work/composed" compose "$work/images/demo.toml"; then
+  echo "== the calls that failed (strace is the mirror's)"
+  id; grep -h . /proc/self/uid_map; getenforce || true
+  mkdir "$work/traced"
+  "$work/root-compat/usr/lib64/ld-linux-x86-64.so.2" --library-path "$work/root-compat/usr/lib64" \
+    "$work/root-compat/usr/bin/strace" -f -y -o "$work/trace" \
+    tmp/stormdnf/out/stormdnf --installroot "$work/traced" compose "$work/images/demo.toml" || true
+  grep -nE 'EACCES|EPERM' "$work/trace" | tail -15
+  tail -25 "$work/trace"
+  exit 1
+fi
 chroot "$work/composed" /usr/bin/htop --version
 SH
 unshare --net bash "$work/offline"
