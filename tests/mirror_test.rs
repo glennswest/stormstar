@@ -44,7 +44,20 @@ impl Upstream {
         let (key, other_key) = (key("fedora.asc"), key("other.asc"));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = Router::new().fallback_service(ServeDir::new(dir.path().join("www")));
+        // The first request for each package fails, as one in some hundred does.
+        let asked = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let flaky = axum::middleware::from_fn(move |request: Request<Body>, next: axum::middleware::Next| {
+            let path = request.uri().path().to_string();
+            let fails = path.ends_with(".rpm") && asked.lock().unwrap().insert(path);
+            async move {
+                if fails {
+                    axum::response::IntoResponse::into_response(StatusCode::SERVICE_UNAVAILABLE)
+                } else {
+                    next.run(request).await
+                }
+            }
+        });
+        let app = Router::new().fallback_service(ServeDir::new(dir.path().join("www"))).layer(flaky);
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self { dir, key, other_key, server: Some(server), port }
     }

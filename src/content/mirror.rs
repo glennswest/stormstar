@@ -37,6 +37,8 @@ const SERVED_BACK: usize = 3;
 const ON_DEMAND: usize = 8;
 const MAX_REPOMD: u64 = 16 << 20;
 const MAX_METADATA: u64 = 4 << 30;
+/// Waits before a request is made again: among hundreds, one is dropped.
+const AGAIN: [Duration; 3] = [Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(8)];
 /// After a sync that failed.
 const RETRY: Duration = Duration::from_secs(600);
 
@@ -330,6 +332,17 @@ impl Mirror {
     }
 
     async fn fetch_small(&self, url: &str) -> Result<Vec<u8>> {
+        for wait in AGAIN {
+            match self.fetch_small_once(url).await {
+                Err(e) if !is_final(&e) => tracing::warn!("Mirror '{}': {e:#}: again", self.config.name),
+                done => return done,
+            }
+            tokio::time::sleep(wait).await;
+        }
+        self.fetch_small_once(url).await
+    }
+
+    async fn fetch_small_once(&self, url: &str) -> Result<Vec<u8>> {
         let response = self.client.get(url).send().await?.error_for_status()?;
         let mut out = Vec::new();
         let mut stream = response.bytes_stream();
@@ -364,6 +377,17 @@ impl Mirror {
 
     /// Store what `url` answers at `path`, once it has this checksum.
     async fn download(&self, url: &str, path: &Path, sha256: &str, limit: u64) -> Result<u64> {
+        for wait in AGAIN {
+            match self.download_once(url, path, sha256, limit).await {
+                Err(e) if !is_final(&e) => tracing::warn!("Mirror '{}': {e:#}: again", self.config.name),
+                done => return done,
+            }
+            tokio::time::sleep(wait).await;
+        }
+        self.download_once(url, path, sha256, limit).await
+    }
+
+    async fn download_once(&self, url: &str, path: &Path, sha256: &str, limit: u64) -> Result<u64> {
         let response = self.client.get(url).send().await?.error_for_status()?;
         let mut file = tokio::fs::File::create(path).await?;
         let mut stream = response.bytes_stream();
@@ -693,6 +717,16 @@ impl Plan {
         let base = closure::base(&candidates, &roots, &names);
         unknown.extend(base.unknown);
         Ok(Self { entries, base: base.packages, unknown, unresolved: base.unresolved })
+    }
+}
+
+/// Whether the same request again would end the same: upstream answered that it
+/// has no such file, or sent another one than it should. The connection, and a
+/// server that is busy, are worth another try.
+fn is_final(e: &anyhow::Error) -> bool {
+    match e.downcast_ref::<reqwest::Error>() {
+        Some(e) => e.status().is_some_and(|s| s.is_client_error() && s != reqwest::StatusCode::TOO_MANY_REQUESTS),
+        None => true,
     }
 }
 
