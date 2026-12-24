@@ -77,7 +77,7 @@ repositories answer 503. The server needs HTTPS to the upstream.
 ## Install from it
 
 ```bash
-sudo curl -o /etc/yum.repos.d/fedora.repo https://stormstar.storm1.g8.lo/mirrors/fedora-43.repo
+sudo curl -o /etc/yum.repos.d/fedora.repo https://stormstar.g8.lo/mirrors/fedora-43.repo
 sudo dnf install htop
 ```
 

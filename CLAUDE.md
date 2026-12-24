@@ -29,6 +29,11 @@ Database models are encoded with bincode: a field added to an existing model mak
 old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 
 ## Work plan
+### #28: stormstar.g8.lo by a Route on forge1
+- [x] Two passthrough Routes in `deploy/forge1.py`, the certificate checked for each name, the new name in the repository files
+- [ ] A certificate of the forge CA with both names, then applied by stormcentral, which holds forge1's credential
+- [ ] Proof from a Lite VM: `curl` with the forge CA, `dnf repolist` with stormdnf's new `storm.repo`; then `deploy/test-forge1.sh` on the new name
+
 ### #22: Fedora mirror (owner: the middle path)
 - [x] All metadata, a complete base set, the rest on demand, signatures checked on every fetch; Fedora 43 in `deploy/stormstar.toml`
 - [x] One build and test round (passed at `9e4899a`) and `deploy/test-fedora.sh` (passed at `ecbab87`), then request the component image

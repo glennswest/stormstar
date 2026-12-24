@@ -5,6 +5,10 @@
 ### Added
 - The test suite installs from each development channel with `stormdnf` as well as `dnf` (#19): from `dev` and `stable` over TLS, an upgrade, groups, an image's root by `lock` and `compose`, and a refusal of another channel's key. `test/stormdnf.sh` has the pinned commit
 - `deploy/test-forge1.sh`: `dnf` and `stormdnf` install from the channels on forge1, from another machine
+- `deploy/forge1.py`: an OpenShift Route with TLS passthrough for `stormstar.g8.lo` and for `stormstar.storm1.g8.lo` (#28)
+
+### Changed
+- `deploy/forge1.py`: the repository files name `https://stormstar.g8.lo`; the certificate has to have both names; no host networking; storage class `stormblock`, which forge1 has
 
 ## [v0.10.0] — 2026-12-23
 

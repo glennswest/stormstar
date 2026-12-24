@@ -132,8 +132,8 @@ stormstar channel export storm-rust prod x86_64 --out storm-rust.tar
 
 The channels are `storm-rust`, and for development `baseos`, `appstream`, `stormkernel`, `stormdesk`
 and `sqlair`. On forge1, once the pod is applied, a host's repository file is
-`https://stormstar.storm1.g8.lo/channels/<channel>/<stream>.repo` and the
-channel's key `https://stormstar.storm1.g8.lo/channels/<channel>/RPM-GPG-KEY-<channel>`.
+`https://stormstar.g8.lo/channels/<channel>/<stream>.repo` and the
+channel's key `https://stormstar.g8.lo/channels/<channel>/RPM-GPG-KEY-<channel>`.
 
 ## API
 

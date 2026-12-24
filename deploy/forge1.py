@@ -19,7 +19,11 @@ import urllib.parse
 import urllib.request
 
 
-URL = 'https://192.168.31.203:8585'
+# The names it answers to, each a Route of its own. The first is the one in the
+# repository files.
+HOSTS = ('stormstar.g8.lo', 'stormstar.storm1.g8.lo')
+ADDRESS = '192.168.31.203'
+URL = f'https://{HOSTS[0]}'
 SHIPPED = pathlib.Path(__file__).resolve().parent / 'stormstar.toml'
 # Who uploads: the channels, and the source repositories its packages may name.
 # The kernel's build packages the modules of its sibling repositories. Several
@@ -85,6 +89,29 @@ def resource(kind, name, spec=None, data=None):
     return body
 
 
+def routes():
+    """One OpenShift Route a name. The router passes TLS through, so clients see
+    StormStar's own certificate and not the router's."""
+    return [{
+        'apiVersion': 'route.openshift.io/v1', 'kind': 'Route',
+        'metadata': {'name': host.replace('.', '-'), 'namespace': 'stormstar'},
+        'spec': {
+            'host': host, 'to': {'kind': 'Service', 'name': 'stormstar', 'weight': 100},
+            'port': {'targetPort': 'https'},
+            'tls': {'termination': 'passthrough', 'insecureEdgeTerminationPolicy': 'None'},
+        },
+    } for host in HOSTS]
+
+
+def check_names(cert):
+    """Clients see this certificate, so it has to have every name."""
+    for option, name in [*(('-checkhost', host) for host in HOSTS), ('-checkip', ADDRESS)]:
+        done = subprocess.run(['openssl', 'x509', '-in', str(cert), '-noout', option, name],
+                              capture_output=True, text=True)
+        if done.returncode != 0 or 'does match certificate' not in done.stdout:
+            raise ValueError(f'{cert} is not for {name}')
+
+
 def apply(base, context, token, collection, item):
     name = item['metadata']['name']
     path = f'{base}{collection}'
@@ -146,7 +173,10 @@ def main():
     key = args.tls_key.read_bytes()
     ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_cert_chain(args.tls_cert, args.tls_key)
     subprocess.run(['openssl', 'verify', '-CAfile', str(args.service_ca), str(args.tls_cert)], check=True)
-    subprocess.run(['openssl', 'x509', '-in', str(args.tls_cert), '-noout', '-checkip', '192.168.31.203'], check=True)
+    try:
+        check_names(args.tls_cert)
+    except ValueError as error:
+        parser.error(str(error))
     base = args.api.rstrip('/')
     apply(base, context, token, '/api/v1/namespaces', {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': 'stormstar'}})
     namespace = '/api/v1/namespaces/stormstar'
@@ -158,7 +188,7 @@ def main():
         }), 'type': 'kubernetes.io/tls',
     })
     apply(base, context, token, namespace + '/persistentvolumeclaims', resource('PersistentVolumeClaim', 'stormstar-data', {
-        'accessModes': ['ReadWriteOnce'], 'storageClassName': 'stormblock-fast',
+        'accessModes': ['ReadWriteOnce'], 'storageClassName': 'stormblock',
         'resources': {'requests': {'storage': '64Gi'}},
     }))
     labels = {'app.kubernetes.io/name': 'stormstar'}
@@ -166,7 +196,6 @@ def main():
         'metadata': {'labels': labels},
         'spec': {
             'nodeSelector': {'kubernetes.io/hostname': 'forge1-p2'},
-            'hostNetwork': True, 'dnsPolicy': 'ClusterFirstWithHostNet',
             'containers': [{
                 'name': 'stormstar', 'image': args.image, 'imagePullPolicy': 'IfNotPresent',
                 'args': ['--config', '/etc/stormstar/stormstar.toml', 'serve'],
@@ -194,6 +223,8 @@ def main():
     apply(base, context, token, namespace + '/services', resource('Service', 'stormstar', {
         'selector': labels, 'ports': [{'name': 'https', 'port': 8585, 'targetPort': 8585}], 'type': 'ClusterIP',
     }))
+    for route in routes():
+        apply(base, context, token, '/apis/route.openshift.io/v1/namespaces/stormstar/routes', route)
 
 
 if __name__ == '__main__':

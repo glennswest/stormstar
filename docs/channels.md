@@ -211,7 +211,7 @@ trust store. On forge1, after its deployment is applied, the prod source for
 an amd64 host is:
 
 ```
-deb [arch=amd64 signed-by=/usr/share/keyrings/storm-rust.asc] https://stormstar.storm1.g8.lo/apt/channels/storm-rust/prod/x86_64 storm-rust main
+deb [arch=amd64 signed-by=/usr/share/keyrings/storm-rust.asc] https://stormstar.g8.lo/apt/channels/storm-rust/prod/x86_64 storm-rust main
 ```
 
 For arm64, change `arch=arm64` and the URL's last segment to `aarch64`.
@@ -220,10 +220,10 @@ checks Packages and its package hashes. Use `--format deb` for package lists,
 promotion and export in `stormstar channel`.
 
 The forge1 RPM file URL, once deployed, is
-`https://stormstar.storm1.g8.lo/channels/storm-rust/prod.repo`; its key is
-`https://stormstar.storm1.g8.lo/channels/storm-rust/RPM-GPG-KEY-storm-rust`.
+`https://stormstar.g8.lo/channels/storm-rust/prod.repo`; its key is
+`https://stormstar.g8.lo/channels/storm-rust/RPM-GPG-KEY-storm-rust`.
 The other channels are beside it, e.g.
-`https://stormstar.storm1.g8.lo/channels/stormkernel/dev.repo`.
+`https://stormstar.g8.lo/channels/stormkernel/dev.repo`.
 
 `deploy/forge1.py` takes an upload token for each project that publishes
 (`--upload-token stormkernel=FILE`, and the same for `stormdesk`, `sqlair` and
@@ -233,6 +233,13 @@ The other channels are beside it, e.g.
 token, `stormstar-release`, for every channel. `stormkernel`'s and
 `stormcos-lite`'s may also set their channel's groups. A project can be added
 later: run it again with all the tokens. It writes only their hashes.
+
+It serves two names, `stormstar.g8.lo` and `stormstar.storm1.g8.lo`, by an
+OpenShift Route each (#28). The router passes TLS through, so the certificate of
+`--tls-cert` is the one clients see: it needs both names and 192.168.31.203, and
+the forge CA's signature. The repository files have the first name. Until #28 is
+applied on forge1, only `https://stormstar.storm1.g8.lo` answers with a
+certificate for its name.
 
 ## API
 
