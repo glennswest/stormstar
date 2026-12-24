@@ -43,9 +43,9 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 - [x] One build and test round (passed at `5b6a646`), then request the component image
 - [x] Channels `baseos` and `appstream` (they replace the `lite` of an earlier comment) and package groups (comps), for images composed with `--installroot` (stormcos-lite#40)
 - [x] One build and test round of these (passed at `5564d35`), then request the component image
-- [x] On forge1 at `https://stormstar.storm1.g8.lo`, v0.9.0, applied by stormcentral with its own `deploy.py` (stormcentral#2302)
+- [x] On forge1 at `https://stormstar.storm1.g8.lo`, v0.10.0, applied by stormcentral with its own `deploy.py` (stormcentral#2302)
 - [x] `stormdnf` in the test suite, from each development channel
-- [ ] One build and test round of it
+- [x] One build and test round of it (passed at `e168684`)
 - [ ] Proof on forge1, once each project has uploaded (stormkernel#812, stormdesk#80, sqlair#318, stormshell#1): Fedora's `dnf`, and `stormdnf` on a Lite VM (stormdnf#12), install from each channel
 
 ### Batch #14, #15

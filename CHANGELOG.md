@@ -4,6 +4,7 @@
 
 ### Added
 - The test suite installs from each development channel with `stormdnf` as well as `dnf` (#19): from `dev` and `stable` over TLS, an upgrade, groups, an image's root by `lock` and `compose`, and a refusal of another channel's key. `test/stormdnf.sh` has the pinned commit
+- `deploy/test-forge1.sh`: `dnf` and `stormdnf` install from the channels on forge1, from another machine
 
 ## [v0.10.0] — 2026-12-23
 
