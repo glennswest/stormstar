@@ -28,6 +28,7 @@ import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 STORMSTAR = os.environ.get("STORMSTAR_BIN", "/usr/local/bin/stormstar")
+STORMDNF = os.environ.get("STORMDNF_BIN", "/usr/local/bin/stormdnf")
 RPMS = pathlib.Path(os.environ.get("STORMSTAR_RPMS", "/rpms"))
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 ARCHES = ("x86_64", "aarch64")
@@ -185,6 +186,35 @@ class Root:
         return (self.path / "usr/share/storm-demo/version").read_text().split()
 
 
+class StormRoot:
+    """The same for stormdnf, set up as Lite's storm-repos sets it up: over
+    TLS, with the channel's key and the CA as files of the root."""
+
+    def __init__(self, server, env, channel, key_of=None):
+        self.path = pathlib.Path(tempfile.mkdtemp(prefix="stormroot-", dir=server.work))
+        repos, keys = self.path / "etc/yum.repos.d", self.path / "etc/pki/rpm-gpg"
+        repos.mkdir(parents=True)
+        keys.mkdir(parents=True)
+        key = key_of or channel
+        (keys / f"RPM-GPG-KEY-{channel}").write_bytes(server.get(f"/channels/{key}/RPM-GPG-KEY-{key}"))
+        shutil.copy(server.ca, keys / "ca.crt")
+        lines = []
+        for line in server.get(f"/channels/{channel}/{env}.repo").decode().splitlines():
+            if line.startswith("gpgkey="):
+                line = f"gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-{channel}\nsslcacert=/etc/pki/rpm-gpg/ca.crt"
+            lines.append(line.replace(server.url, f"https://127.0.0.1:{server.tls_port}"))
+        text = "\n".join(lines) + "\n"
+        check("repo_gpgcheck=1" in text and "baseurl=https://" in text, text)
+        (repos / f"{channel}.repo").write_text(text)
+
+    def run(self, *argv, ok=True):
+        return run(STORMDNF, "--root", self.path, "--releasever", "44", "--arch", "x86_64", *argv, ok=ok)
+
+    def version(self, name="storm-demo"):
+        path = self.path / "usr/share" / name / "version"
+        return path.read_text().split()[0] if path.exists() else None
+
+
 def fingerprint(server, channel=CHANNEL):
     return json.loads(server.get(f"/api/v1/channels/{channel}"))["signing_key"]
 
@@ -230,16 +260,28 @@ def dnf_dev_and_stable(channel):
         check(dev.version_file() == ["1.0.0", "x86_64"], dev.version_file())
         found = dev.installed("storm-demo")
         check(fingerprint(s, channel)[-16:] in found, f"not signed by {channel}'s key: {found}")
+        storm = StormRoot(s, "dev", channel)
+        storm.run("install", "storm-demo")
+        check(storm.version() == "1.0.0", f"stormdnf from dev: {storm.version()}")
+        other = StormRoot(s, "dev", channel, key_of=CHANNEL)
+        refused = other.run("install", "storm-demo", ok=False)
+        check(refused.returncode != 0 and "signature" in refused.stdout and other.version() is None,
+              f"stormdnf with another channel's key: {refused.stdout}")
         check(s.status(f"/channels/{channel}/stable/x86_64/repodata/repomd.xml") == 404, "stable before promotion")
         s.promote("stable", channel=channel)
         s.upload("storm-demo-1.1.0-1.x86_64.rpm", channel=channel)
         dev.dnf("--refresh", "upgrade")
         check(dev.version_file()[0] == "1.1.0", dev.version_file())
+        storm.run("upgrade")
+        check(storm.version() == "1.1.0", f"stormdnf's upgrade from dev: {storm.version()}")
         held = json.loads(s.get(f"/api/v1/channels/{channel}/packages/dev/x86_64"))
         check([p["version"] for p in held] == ["1.1.0"], f"dev keeps more than one build: {held}")
         stable = Root(s, "x86_64", "stable", channel)
         stable.dnf("install", "storm-demo")
         check(stable.version_file()[0] == "1.0.0", stable.version_file())
+        storm = StormRoot(s, "stable", channel)
+        storm.run("install", "storm-demo")
+        check(storm.version() == "1.0.0", f"stormdnf from stable: {storm.version()}")
 
     test.__name__ = f"dnf_dev_and_stable_{channel}"
     return test
@@ -277,6 +319,24 @@ def dnf_groups(channel):
         s.promote("stable", channel=channel)
         stable.dnf("--refresh", "install", "@minimal-environment")
         check(stable.version_file()[0] == "1.1.0" and stable.installed("storm-demo-host"), "not the group's packages")
+        for env, group in (("dev", "@core"), ("stable", "@minimal-environment")):
+            storm = StormRoot(s, env, channel)
+            storm.run("install", group)
+            check(storm.version() == "1.1.0" and storm.version("storm-demo-host"), f"stormdnf {group} from {env}")
+        # An image's root, as stormcos-lite makes it: a lock, then exactly that.
+        config = StormRoot(s, "stable", channel).path
+        ids = [l[1:-1] for l in (config / f"etc/yum.repos.d/{channel}.repo").read_text().splitlines() if l.startswith("[")]
+        blueprint = s.work / f"{channel}-image.toml"
+        blueprint.write_text(
+            f'name = "image"\nconfig = "{config}"\nrepositories = {json.dumps(ids)}\n'
+            'groups = ["minimal-environment"]\nreleasever = "44"\narch = "x86_64"\n'
+        )
+        image = pathlib.Path(tempfile.mkdtemp(prefix="image-", dir=s.work))
+        run(STORMDNF, "lock", blueprint)
+        run(STORMDNF, "--installroot", image, "compose", blueprint)
+        found = (image / "usr/share/storm-demo/version").read_text()
+        check(found.startswith("1.1.0"), f"composed storm-demo: {found}")
+        check((image / "usr/share/storm-demo-host/version").exists(), "composed without storm-demo-host")
 
     test.__name__ = f"dnf_groups_{channel}"
     return test
@@ -501,7 +561,7 @@ def main():
     work = pathlib.Path(tempfile.mkdtemp(prefix="stormstar-test-"))
     server = None
     try:
-        for tool in ("dnf5", "rpm", "openssl"):
+        for tool in ("dnf5", "rpm", "openssl", STORMDNF):
             if not shutil.which(tool):
                 raise Infrastructure(f"{tool} is missing")
         if not any(RPMS.glob("*.rpm")):

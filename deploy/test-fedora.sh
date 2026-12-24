@@ -5,13 +5,8 @@
 # composed, where there is no network at all.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-STORMDNF=b19a9fd701939457678ba953be2384a39f08fb98
 if [ "${1:-}" != inside ]; then
   test/build.sh >/dev/null
-  rm -rf tmp/stormdnf
-  git clone --quiet https://github.com/glennswest/stormdnf.git tmp/stormdnf
-  git -C tmp/stormdnf checkout --quiet --detach "$STORMDNF"
-  (cd tmp/stormdnf && CARGO_TARGET_DIR="$PWD/target" deploy/build-static.sh "$PWD/out")
   if [ "$(id -u)" = 0 ]; then exec unshare --mount "$0" inside; fi
   exec unshare --map-root-user --map-auto --mount "$0" inside
 fi
@@ -104,15 +99,15 @@ packages = $packages
 releasever = "43"
 arch = "x86_64"
 B
-tmp/stormdnf/out/stormdnf lock "$work/images/demo.toml"
+test/out/stormdnf lock "$work/images/demo.toml"
 mkdir "$work/composed"
-if ! tmp/stormdnf/out/stormdnf --installroot "$work/composed" compose "$work/images/demo.toml"; then
+if ! test/out/stormdnf --installroot "$work/composed" compose "$work/images/demo.toml"; then
   echo "== the calls that failed (strace is the mirror's)"
   id; grep -h . /proc/self/uid_map; getenforce || true
   mkdir "$work/traced"
   "$work/root-compat/usr/lib64/ld-linux-x86-64.so.2" --library-path "$work/root-compat/usr/lib64" \
     "$work/root-compat/usr/bin/strace" -f -y -o "$work/trace" \
-    tmp/stormdnf/out/stormdnf --installroot "$work/traced" compose "$work/images/demo.toml" || true
+    test/out/stormdnf --installroot "$work/traced" compose "$work/images/demo.toml" || true
   grep -nE 'EACCES|EPERM' "$work/trace" | tail -15
   tail -25 "$work/trace"
   exit 1

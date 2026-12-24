@@ -14,6 +14,7 @@ rm -rf test/out
 mkdir -p test/out/rpms
 mkdir -p test/out/debs
 cp "$built/stormstar" test/out/
+test/stormdnf.sh test/out
 for version in 1.0.0 1.1.0; do
   for arch in x86_64 aarch64; do
     "$built/examples/mkrpm" storm-demo "$version" 1 "$arch" "test/out/rpms/storm-demo-$version-1.$arch.rpm"
