@@ -32,8 +32,8 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 ### #30: a mirror's downloads resume
 - [x] `Range` from the byte reached, metadata kept between syncs, a 20 s stall limit, `more_urls` tried in turn
 - [x] One build and test round and `deploy/test-fedora.sh` (both passed at `b0b33ae`; neither needs forge)
-- [ ] Request the component image, once, when StormStar on forge1 answers again (powered on 2026-12-24, 08:05 CT)
-- [ ] stormcentral puts it on forge1, with `deploy/stormstar.toml` of v0.10.1 in place of its own URLs
+- [x] Component image `golden-stormstar-85623237d272` (x86_64)
+- [ ] stormcentral puts it on forge1 (stormcentral#2474), with `deploy/stormstar.toml` of v0.10.1 in place of its own URLs
 
 ### #28: stormstar.g8.lo by a Route on forge1
 - [x] Two passthrough Routes in `deploy/forge1.py`, the certificate checked for each name, the new name in the repository files
@@ -70,7 +70,8 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 - [x] #10: remove retired packaging, add service config, probes, two-architecture build and test containers
 - [x] #9: RPM and deb uploads, signing, promotion and exports for both architectures
 - [x] #9/#10: batch build and test round; component config, probe and 64G data volume set in the registry (stormcentral#2301)
-- [ ] #9/#10: the component image, x86_64 with v0.10.1; aarch64 waits for stormcentral#2449
+- [x] #9/#10: the x86_64 component image, v0.10.1
+- [ ] #9/#10: the aarch64 image: its build does not start (stormcentral#2449)
 - [x] #11: forge1 apiserver deployment program with digest, PVC, TLS and scoped accounts
 - [x] #11: on forge1 since v0.9.0, applied by stormcentral with its own program; channel URLs verified by `deploy/test-forge1.sh`
 - [ ] #13: console plugin and CRD controllers depend on work in stormconsole; retain the working local UI until those routes exist
