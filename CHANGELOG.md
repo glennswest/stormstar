@@ -2,7 +2,13 @@
 
 ## [Unreleased]
 
+## [v0.10.1] — 2026-12-23
+
+### Fixed
+- A mirror's download that breaks goes on from where it broke, and metadata that arrived is kept for the next sync (#30). A stalled connection is given up after 20 s, not 60
+
 ### Added
+- `more_urls` for a mirror's repository: other sources, tried in turn (#30). `deploy/stormstar.toml` has mirrors.kernel.org after Fedora's own server
 - The test suite installs from each development channel with `stormdnf` as well as `dnf` (#19): from `dev` and `stable` over TLS, an upgrade, groups, an image's root by `lock` and `compose`, and a refusal of another channel's key. `test/stormdnf.sh` has the pinned commit
 - `deploy/test-forge1.sh`: `dnf` and `stormdnf` install from the channels on forge1, from another machine
 - `deploy/forge1.py`: an OpenShift Route with TLS passthrough for `stormstar.g8.lo` and for `stormstar.storm1.g8.lo` (#28)

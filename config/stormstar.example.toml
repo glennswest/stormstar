@@ -55,3 +55,4 @@ log_level = "info"
 # [[mirrors.repos]]                 # the release first, then its updates
 # name = "fedora"
 # url = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Everything/$basearch/os/"
+# more_urls = ["https://mirrors.kernel.org/fedora/releases/43/Everything/$basearch/os/"]  # tried in turn

@@ -113,6 +113,10 @@ pub struct MirrorRepo {
     pub name: String,
     /// Where its `repodata` is; `$basearch` stands for the architecture.
     pub url: String,
+    /// Other places with the same files, each tried when the one before it
+    /// does not give a file. https, as `url`: they vouch for the metadata too.
+    #[serde(default)]
+    pub more_urls: Vec<String>,
 }
 
 /// What a token may do.

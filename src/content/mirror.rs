@@ -20,15 +20,14 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use super::closure::{self, Entry, Names};
 use super::snapshot::Cleanup;
-use super::{channel, comps, repodata, snapshot};
+use super::{channel, comps, fetch, repodata, snapshot};
 use crate::config::{Config, MirrorConfig, MirrorRepo};
 
 /// Metadata versions served: a dnf that read an older `repomd.xml` can finish.
@@ -37,10 +36,10 @@ const SERVED_BACK: usize = 3;
 const ON_DEMAND: usize = 8;
 const MAX_REPOMD: u64 = 16 << 20;
 const MAX_METADATA: u64 = 4 << 30;
-/// Waits before a request is made again: among hundreds, one is dropped.
-const AGAIN: [Duration; 3] = [Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(8)];
 /// After a sync that failed.
 const RETRY: Duration = Duration::from_secs(600);
+/// A connection that brings nothing for this long is given up; the next goes on from there.
+const STALLED: Duration = Duration::from_secs(20);
 
 /// Why a file is not served.
 #[derive(Debug)]
@@ -172,12 +171,14 @@ impl Mirror {
         for (i, repo) in mirror.repos.iter().enumerate() {
             anyhow::ensure!(channel::is_channel_name(&repo.name), "a repository name is a-z, 0-9 and '-'");
             anyhow::ensure!(mirror.repos[..i].iter().all(|r| r.name != repo.name), "repository '{}' twice", repo.name);
-            let url = reqwest::Url::parse(&repo.url).with_context(|| format!("the URL of '{}'", repo.name))?;
-            // Fedora does not sign its metadata: the connection is what vouches for it.
-            let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-            anyhow::ensure!(url.scheme() == "https" || local, "the URL of '{}' is not https", repo.name);
-            anyhow::ensure!(url.password().is_none(), "the URL of '{}' has a password in it", repo.name);
-            secure &= url.scheme() == "https";
+            for url in std::iter::once(&repo.url).chain(&repo.more_urls) {
+                let url = reqwest::Url::parse(url).with_context(|| format!("a URL of '{}'", repo.name))?;
+                // Fedora does not sign its metadata: the connection is what vouches for it.
+                let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+                anyhow::ensure!(url.scheme() == "https" || local, "a URL of '{}' is not https", repo.name);
+                anyhow::ensure!(url.password().is_none(), "a URL of '{}' has a password in it", repo.name);
+                secure &= url.scheme() == "https";
+            }
         }
         rpm::signature::pgp::Verifier::load_from_asc(&mirror.gpg_key).context("gpg_key is not an armored key")?;
         let dir = Path::new(&config.data_dir).join("mirrors").join(&mirror.name);
@@ -204,7 +205,7 @@ impl Mirror {
             .https_only(secure)
             .user_agent("stormstar")
             .connect_timeout(Duration::from_secs(20))
-            .read_timeout(Duration::from_secs(60))
+            .read_timeout(STALLED)
             .build()?;
         Ok(Self {
             config: mirror.clone(),
@@ -241,8 +242,12 @@ impl Mirror {
         self.dir.join("packages").join(&sha256[..2]).join(format!("{sha256}.rpm"))
     }
 
-    fn url(&self, repo: &MirrorRepo, arch: &str, path: &str) -> String {
-        format!("{}/{path}", repo.url.replace("$basearch", arch).trim_end_matches('/'))
+    /// Where a file of a repository is, the first choice first.
+    fn urls(&self, repo: &MirrorRepo, arch: &str, path: &str) -> Vec<String> {
+        std::iter::once(&repo.url)
+            .chain(&repo.more_urls)
+            .map(|url| format!("{}/{path}", url.replace("$basearch", arch).trim_end_matches('/')))
+            .collect()
     }
 
     // ── Sync ────────────────────────────────────────────────────────
@@ -266,7 +271,18 @@ impl Mirror {
         let before = self.live(arch);
         let mut heads: Vec<(String, Vec<u8>)> = Vec::new();
         for repo in &self.config.repos {
-            let repomd = self.fetch_small(&self.url(repo, arch, "repodata/repomd.xml")).await?;
+            // Another source than the first may be behind it.
+            let served = before
+                .as_ref()
+                .and_then(|b| b.state.snapshots.get(&repo.name)?.first())
+                .and_then(|s| std::fs::read(self.dir.join(arch).join(&repo.name).join(s).join("repodata/repomd.xml")).ok())
+                .and_then(|data| revision(&data));
+            let urls = self.urls(repo, arch, "repodata/repomd.xml");
+            let repomd = fetch::small(&self.client, &urls, MAX_REPOMD, |source, data| {
+                anyhow::ensure!(source == 0 || revision(data) >= served, "its metadata is older than what is served");
+                Ok(())
+            })
+            .await?;
             heads.push((hex::encode(Sha256::digest(&repomd)), repomd));
         }
         let wanted: BTreeSet<String> = self
@@ -331,78 +347,30 @@ impl Mirror {
         Ok(true)
     }
 
-    async fn fetch_small(&self, url: &str) -> Result<Vec<u8>> {
-        for wait in AGAIN {
-            match self.fetch_small_once(url).await {
-                Err(e) if !is_final(&e) => tracing::warn!("Mirror '{}': {e:#}: again", self.config.name),
-                done => return done,
-            }
-            tokio::time::sleep(wait).await;
-        }
-        self.fetch_small_once(url).await
-    }
-
-    async fn fetch_small_once(&self, url: &str) -> Result<Vec<u8>> {
-        let response = self.client.get(url).send().await?.error_for_status()?;
-        let mut out = Vec::new();
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.try_next().await? {
-            out.extend_from_slice(&chunk);
-            anyhow::ensure!(out.len() as u64 <= MAX_REPOMD, "{url} is over {MAX_REPOMD} bytes");
-        }
-        Ok(out)
-    }
-
     /// Every file a `repomd.xml` names, checked, and it: whole or not at all.
+    /// What arrived stays for the next attempt at the same `repomd.xml`.
     async fn fetch_metadata(&self, repo: &MirrorRepo, arch: &str, repomd: &[u8], dir: &Path) -> Result<()> {
         let entries = repodata::parse_repomd(std::str::from_utf8(repomd)?)?;
         anyhow::ensure!(entries.iter().any(|e| e.data_type == "primary"), "its repomd.xml names no primary");
         let partial = dir.with_extension("part");
-        let _ = std::fs::remove_dir_all(&partial);
         std::fs::create_dir_all(partial.join("repodata"))?;
-        let mut guard = Cleanup(vec![partial.clone()]);
+        for other in std::fs::read_dir(partial.parent().context("a metadata path has a directory")?)? {
+            let other = other?.path();
+            if other.extension().is_some_and(|e| e == "part") && other != partial {
+                std::fs::remove_dir_all(other)?;
+            }
+        }
         for entry in &entries {
             let name = metadata_name(&entry.location).with_context(|| format!("its {} file", entry.data_type))?;
             let sha256 = entry.checksum.as_deref().unwrap_or_default().trim();
             anyhow::ensure!(closure::is_sha256(sha256), "the checksum of its {} is not a sha256", entry.data_type);
-            let url = self.url(repo, arch, &entry.location);
-            self.download(&url, &partial.join("repodata").join(name), sha256, MAX_METADATA).await?;
+            let urls = self.urls(repo, arch, &entry.location);
+            fetch::download(&self.client, &urls, &partial.join("repodata").join(name), sha256, MAX_METADATA).await?;
         }
         snapshot::write_synced(&partial.join("repodata/repomd.xml"), repomd)?;
         snapshot::sync_dir(&partial.join("repodata"))?;
         std::fs::rename(&partial, dir)?;
-        guard.0.clear();
         Ok(())
-    }
-
-    /// Store what `url` answers at `path`, once it has this checksum.
-    async fn download(&self, url: &str, path: &Path, sha256: &str, limit: u64) -> Result<u64> {
-        for wait in AGAIN {
-            match self.download_once(url, path, sha256, limit).await {
-                Err(e) if !is_final(&e) => tracing::warn!("Mirror '{}': {e:#}: again", self.config.name),
-                done => return done,
-            }
-            tokio::time::sleep(wait).await;
-        }
-        self.download_once(url, path, sha256, limit).await
-    }
-
-    async fn download_once(&self, url: &str, path: &Path, sha256: &str, limit: u64) -> Result<u64> {
-        let response = self.client.get(url).send().await?.error_for_status()?;
-        let mut file = tokio::fs::File::create(path).await?;
-        let mut stream = response.bytes_stream();
-        let mut hasher = Sha256::new();
-        let mut size = 0;
-        while let Some(chunk) = stream.try_next().await.with_context(|| url.to_string())? {
-            size += chunk.len() as u64;
-            anyhow::ensure!(size <= limit, "{url} is larger than the {limit} bytes it should be");
-            hasher.update(&chunk);
-            file.write_all(&chunk).await?;
-        }
-        file.sync_all().await?;
-        let found = hex::encode(hasher.finalize());
-        anyhow::ensure!(found == sha256, "{url} has sha256 {found}, not {sha256}");
-        Ok(size)
     }
 
     /// Fetch a package, unless it is here, and keep it once it is the one the
@@ -425,8 +393,8 @@ impl Mirror {
         std::fs::create_dir_all(parent)?;
         let partial = parent.join(format!("{}.part", Uuid::new_v4()));
         let _guard = Cleanup(vec![partial.clone()]);
-        let url = self.url(&self.config.repos[repo], arch, &entry.href);
-        let size = self.download(&url, &partial, &entry.sha256, entry.size).await?;
+        let urls = self.urls(&self.config.repos[repo], arch, &entry.href);
+        let size = fetch::download(&self.client, &urls, &partial, &entry.sha256, entry.size).await?;
         let (file, key) = (partial.clone(), self.config.gpg_key.clone());
         tokio::task::spawn_blocking(move || check_signature(&file, &key)).await??;
         std::fs::rename(&partial, path)?;
@@ -720,14 +688,10 @@ impl Plan {
     }
 }
 
-/// Whether the same request again would end the same: upstream answered that it
-/// has no such file, or sent another one than it should. The connection, and a
-/// server that is busy, are worth another try.
-fn is_final(e: &anyhow::Error) -> bool {
-    match e.downcast_ref::<reqwest::Error>() {
-        Some(e) => e.status().is_some_and(|s| s.is_client_error() && s != reqwest::StatusCode::TOO_MANY_REQUESTS),
-        None => true,
-    }
+/// The `<revision>` of a `repomd.xml`: for Fedora, when it was made.
+fn revision(repomd: &[u8]) -> Option<u64> {
+    let (_, rest) = std::str::from_utf8(repomd).ok()?.split_once("<revision>")?;
+    rest.split_once("</revision>")?.0.trim().parse().ok()
 }
 
 /// `repodata/<name>`, and nothing that leads elsewhere.

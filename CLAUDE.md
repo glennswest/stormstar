@@ -6,14 +6,14 @@ Cloudflare store (stormchannel) mirrors what is promoted here, and nothing is
 published there from anywhere else.
 
 ## Version
-Current: **0.10.0**. The one location is `Cargo.toml` (the binary and the health
+Current: **0.10.1**. The one location is `Cargo.toml` (the binary and the health
 route read `CARGO_PKG_VERSION`), plus `Cargo.lock` and this line.
 
 ## Layout
 - `src/content/channel.rs`, `apt_channel.rs`: the RPM and APT channels: upload, sign, publish, promote, export.
 - `src/content/snapshot.rs`, `rpmmd.rs`: an immutable, signed repository on disk per published version.
 - `src/content/comps.rs`: package groups, checked. A channel's current ones are its `ChannelGroups` row; each version has its own copy.
-- `src/content/mirror.rs`: mirrors of a distribution (#22), in files under `<data_dir>/mirrors`, no database rows. `closure.rs`: what a base set may need.
+- `src/content/mirror.rs`: mirrors of a distribution (#22), in files under `<data_dir>/mirrors`, no database rows. `closure.rs`: what a base set may need. `fetch.rs`: downloads that resume.
 - `src/content/signing.rs`: the channel's OpenPGP key. `src/auth.rs`: API tokens and the guard on channel-managed objects.
 - `src/content/{repo,download,deb,errata}.rs`: upstream sync. `src/content/ordinary.rs`: ordinary view snapshots. `src/content/serve.rs`: HTTP repositories.
 - `docs/channels.md`: operation. `docs/mirrors.md`: the Fedora mirror. `docs/export-format.md`: the hand-off to stormchannel.
@@ -29,6 +29,11 @@ Database models are encoded with bincode: a field added to an existing model mak
 old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 
 ## Work plan
+### #30: a mirror's downloads resume
+- [x] `Range` from the byte reached, metadata kept between syncs, a 20 s stall limit, `more_urls` tried in turn
+- [ ] One build and test round and `deploy/test-fedora.sh`, then request the component image
+- [ ] stormcentral puts it on forge1, with `deploy/stormstar.toml` of v0.10.1 in place of its own URLs
+
 ### #28: stormstar.g8.lo by a Route on forge1
 - [x] Two passthrough Routes in `deploy/forge1.py`, the certificate checked for each name, the new name in the repository files
 - [ ] A certificate of the forge CA with both names, then applied by stormcentral, which holds forge1's credential

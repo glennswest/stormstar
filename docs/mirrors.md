@@ -69,7 +69,17 @@ gpg_key = """
 [[mirrors.repos]]                    # the release first, then its updates
 name = "fedora"
 url = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Everything/$basearch/os/"
+more_urls = ["https://mirrors.kernel.org/fedora/releases/43/Everything/$basearch/os/"]
 ```
+
+A download that breaks goes on from the byte it reached (`Range`), and gives up
+only after four requests in a row to each source brought nothing new. A source
+that stalls for 20 s, or does not have the file, is followed by the next of
+`more_urls`. Metadata that arrived is kept for the next sync. Whatever the
+source, every file has to have the checksum of the `repomd.xml`, and every package
+Fedora's signature. The `repomd.xml` itself is not signed: whoever serves a URL
+listed here is trusted for it. One of `more_urls` is not taken if its `repomd.xml`
+is older than the one served.
 
 The first sync starts with the server and takes the whole base; until then the
 repositories answer 503. The server needs HTTPS to the upstream.

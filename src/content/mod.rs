@@ -11,6 +11,7 @@ pub mod download;
 pub mod channel;
 pub mod closure;
 pub mod comps;
+pub mod fetch;
 pub mod mirror;
 pub mod apt_channel;
 pub mod rpmmd;

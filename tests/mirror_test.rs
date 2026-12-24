@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
+use futures::StreamExt;
 use sha2::{Digest, Sha256};
 use stormstar::config::{Config, MirrorConfig, MirrorRepo};
 use stormstar::content::mirror::Mirrors;
@@ -35,6 +36,10 @@ struct Upstream {
     other_key: ChannelKey,
     server: Option<tokio::task::JoinHandle<()>>,
     port: u16,
+    /// Every answer but a repomd.xml breaks off after this many bytes.
+    cut: Arc<std::sync::atomic::AtomicUsize>,
+    /// Path and `Range` of every request.
+    log: Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
 impl Upstream {
@@ -57,9 +62,32 @@ impl Upstream {
                 }
             }
         });
-        let app = Router::new().fallback_service(ServeDir::new(dir.path().join("www"))).layer(flaky);
+        let cut = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (limit, requests) = (cut.clone(), log.clone());
+        let breaks = axum::middleware::from_fn(move |request: Request<Body>, next: axum::middleware::Next| {
+            let path = request.uri().path().to_string();
+            let range = request.headers().get("range").map(|r| r.to_str().unwrap().to_string()).unwrap_or_default();
+            let limit = limit.load(std::sync::atomic::Ordering::Relaxed);
+            requests.lock().unwrap().push((path.clone(), range));
+            async move {
+                let (head, body) = next.run(request).await.into_parts();
+                let mut data = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                if path.ends_with("repomd.xml") || data.len() <= limit {
+                    return axum::response::Response::from_parts(head, Body::from(data));
+                }
+                data.truncate(limit);
+                let broken = futures::stream::once(async move { Ok(data) }).chain(futures::stream::once(async {
+                    // What was sent before has to be on its way.
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    Err(std::io::Error::other("the connection broke"))
+                }));
+                axum::response::Response::from_parts(head, Body::from_stream(broken))
+            }
+        });
+        let app = Router::new().fallback_service(ServeDir::new(dir.path().join("www"))).layer(flaky).layer(breaks);
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self { dir, key, other_key, server: Some(server), port }
+        Self { dir, key, other_key, server: Some(server), port, cut, log }
     }
 
     fn stop(&mut self) {
@@ -120,6 +148,7 @@ impl Upstream {
         let repo = |name: &str| MirrorRepo {
             name: name.into(),
             url: format!("http://127.0.0.1:{}/{name}/$basearch/", self.port),
+            more_urls: Vec::new(),
         };
         Config {
             data_dir: data.to_str().unwrap().into(),
@@ -310,4 +339,88 @@ async fn a_full_mirror_says_so_and_a_plain_url_is_refused() {
     config.mirrors[0].repos[0].url = "http://mirror.example/release/".into();
     let error = format!("{:#}", stormstar::server::open(config).err().unwrap());
     assert!(error.contains("not https"), "{error}");
+}
+
+#[tokio::test]
+async fn a_broken_download_goes_on_where_it_broke() {
+    let up = Upstream::start().await;
+    up.publish("release", &RELEASE, &up.key);
+    up.publish("updates", &[], &up.key);
+    up.cut.store(400, std::sync::atomic::Ordering::Relaxed);
+    let data = tempfile::tempdir().unwrap();
+    let (app, mirrors) = open(&up.config(data.path()));
+    sync(&mirrors).await.unwrap();
+    let path = "release/x86_64/Packages/rare-1.0-1.noarch.rpm";
+    let (status, rare) = get(&app, &format!("/mirrors/demo/{path}")).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&rare));
+    assert_eq!(rare, std::fs::read(up.root("release").join("Packages/rare-1.0-1.noarch.rpm")).unwrap());
+
+    // The first request is refused as busy, the second is from the beginning.
+    let log = up.log.lock().unwrap();
+    let ranges: Vec<&str> = log.iter().filter(|(p, _)| p.ends_with(path)).map(|(_, r)| r.as_str()).collect();
+    assert_eq!(ranges.len(), 1 + rare.len().div_ceil(400), "{ranges:?}");
+    assert!(ranges.len() > 5, "more parts than tries without progress: {ranges:?}");
+    assert_eq!(ranges[..4], ["", "", "bytes=400-", "bytes=800-"]);
+}
+
+#[tokio::test]
+async fn metadata_that_arrived_is_kept_for_the_next_sync() {
+    let up = Upstream::start().await;
+    up.publish("release", &RELEASE, &up.key);
+    up.publish("updates", &[], &up.key);
+    let repomd = std::fs::read(up.root("release").join("repodata/repomd.xml")).unwrap();
+    let files = repodata::parse_repomd(std::str::from_utf8(&repomd).unwrap()).unwrap();
+    assert!(files.len() > 2);
+    let last = up.root("release").join(&files.last().unwrap().location);
+    let away = up.dir.path().join("away");
+    std::fs::rename(&last, &away).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let (app, mirrors) = open(&up.config(data.path()));
+    assert!(sync(&mirrors).await.is_err());
+
+    // One that was damaged since is fetched again, whole.
+    let partial = data.path().join(format!("mirrors/demo/x86_64/release/{}.part", sha(&repomd)));
+    let damaged = partial.join(&files[1].location);
+    let mut bytes = std::fs::read(&damaged).unwrap();
+    bytes[0] ^= 1;
+    std::fs::write(&damaged, bytes).unwrap();
+    std::fs::rename(&away, &last).unwrap();
+    sync(&mirrors).await.unwrap();
+    let count = |location: &str| up.log.lock().unwrap().iter().filter(|(p, _)| p.ends_with(&format!("release/x86_64/{location}"))).count();
+    assert_eq!(count(&files[0].location), 1, "it was here");
+    assert_eq!(count(&files[1].location), 3, "once, from its end, and again");
+    for file in &files {
+        let (status, served) = get(&app, &format!("/mirrors/demo/release/x86_64/{}", file.location)).await;
+        assert_eq!((status, &sha(&served)), (StatusCode::OK, file.checksum.as_ref().unwrap()), "{}", file.location);
+    }
+    assert!(!partial.exists());
+}
+
+#[tokio::test]
+async fn another_source_is_asked_and_never_goes_back() {
+    let up = Upstream::start().await;
+    up.publish("release", &RELEASE, &up.key);
+    up.publish("updates", &[], &up.key);
+    let data = tempfile::tempdir().unwrap();
+    let mut config = up.config(data.path());
+    for repo in &mut config.mirrors[0].repos {
+        repo.more_urls = vec![std::mem::replace(&mut repo.url, format!("http://127.0.0.1:{}/absent/", up.port))];
+    }
+    let (app, mirrors) = open(&config);
+    assert!(sync(&mirrors).await.unwrap());
+    let path = "/mirrors/demo/release/x86_64/Packages/rare-1.0-1.noarch.rpm";
+    assert_eq!(get(&app, path).await.0, StatusCode::OK);
+
+    let file = up.root("release").join("repodata/repomd.xml");
+    let repomd = std::fs::read_to_string(&file).unwrap();
+    assert!(repomd.contains("<revision>1</revision>"), "{repomd}");
+    std::fs::write(&file, repomd.replace("<revision>1<", "<revision>0<")).unwrap();
+    let error = format!("{:#}", sync(&mirrors).await.unwrap_err());
+    assert!(error.contains("older"), "{error}");
+    std::fs::write(&file, repomd.replace("<revision>1<", "<revision>2<")).unwrap();
+    assert!(sync(&mirrors).await.unwrap());
+
+    config.mirrors[0].repos[0].more_urls = vec!["http://mirror.example/release/".into()];
+    drop((app, mirrors));
+    assert!(stormstar::server::open(config).is_err(), "a second source without https");
 }

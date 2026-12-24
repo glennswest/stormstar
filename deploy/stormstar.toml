@@ -105,10 +105,12 @@ fsjiJUqsK/gTYwJ744I/tzxOy5FXjA7z
 [[mirrors.repos]]
 name = "fedora"
 url = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/Everything/$basearch/os/"
+more_urls = ["https://mirrors.kernel.org/fedora/releases/43/Everything/$basearch/os/"]
 
 [[mirrors.repos]]
 name = "updates"
 url = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/$basearch/"
+more_urls = ["https://mirrors.kernel.org/fedora/updates/43/Everything/$basearch/"]
 
 # Who may upload and promote: `stormstar token --name ci --can upload` prints a
 # token and its stanza. Only the hash belongs here.
