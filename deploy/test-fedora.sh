@@ -93,11 +93,14 @@ mkdir -p "$config/etc/yum.repos.d" "$config/etc/pki/rpm-gpg"
 key=etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-43
 curl -sf "$url/mirrors/fedora-43/RPM-GPG-KEY-fedora-43" -o "$config/$key"
 curl -sf "$url/mirrors/fedora-43.repo" | sed "s#^gpgkey=.*#gpgkey=file:///$key#" >"$config/etc/yum.repos.d/fedora.repo"
-cat >"$work/images/demo.toml" <<'B'
+# Lite's own list, and htop on it. By itself htop would get
+# glibc-all-langpacks, whose script stormdnf does not run.
+packages=$(python3 -c 'import tomllib,os,json; print(json.dumps(tomllib.load(open(os.environ["work"]+"/stormstar.toml","rb"))["mirrors"][0]["packages"] + ["coreutils", "htop"]))')
+cat >"$work/images/demo.toml" <<B
 name = "demo"
 config = "channels"
 repositories = ["fedora", "updates"]
-packages = ["htop"]
+packages = $packages
 releasever = "43"
 arch = "x86_64"
 B
