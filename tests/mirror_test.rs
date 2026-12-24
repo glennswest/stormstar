@@ -346,7 +346,7 @@ async fn a_broken_download_goes_on_where_it_broke() {
     let up = Upstream::start().await;
     up.publish("release", &RELEASE, &up.key);
     up.publish("updates", &[], &up.key);
-    up.cut.store(400, std::sync::atomic::Ordering::Relaxed);
+    up.cut.store(200, std::sync::atomic::Ordering::Relaxed);
     let data = tempfile::tempdir().unwrap();
     let (app, mirrors) = open(&up.config(data.path()));
     sync(&mirrors).await.unwrap();
@@ -358,9 +358,9 @@ async fn a_broken_download_goes_on_where_it_broke() {
     // The first request is refused as busy, the second is from the beginning.
     let log = up.log.lock().unwrap();
     let ranges: Vec<&str> = log.iter().filter(|(p, _)| p.ends_with(path)).map(|(_, r)| r.as_str()).collect();
-    assert_eq!(ranges.len(), 1 + rare.len().div_ceil(400), "{ranges:?}");
+    assert_eq!(ranges.len(), 1 + rare.len().div_ceil(200), "{ranges:?}");
     assert!(ranges.len() > 5, "more parts than tries without progress: {ranges:?}");
-    assert_eq!(ranges[..4], ["", "", "bytes=400-", "bytes=800-"]);
+    assert_eq!(ranges[..4], ["", "", "bytes=200-", "bytes=400-"]);
 }
 
 #[tokio::test]
