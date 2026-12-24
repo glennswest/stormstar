@@ -31,7 +31,7 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 ## Work plan
 ### #30: a mirror's downloads resume
 - [x] `Range` from the byte reached, metadata kept between syncs, a 20 s stall limit, `more_urls` tried in turn
-- [ ] One build and test round and `deploy/test-fedora.sh` (neither needs forge)
+- [x] One build and test round and `deploy/test-fedora.sh` (both passed at `b0b33ae`; neither needs forge)
 - [ ] When forge1 is back (the owner shut it down on 2026-12-23, 21:10 CT, until morning), and not before: request the component image, once
 - [ ] stormcentral puts it on forge1, with `deploy/stormstar.toml` of v0.10.1 in place of its own URLs
 
