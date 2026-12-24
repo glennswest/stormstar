@@ -131,16 +131,23 @@ compose() { # compose CHANNEL PACKAGE...: Lite's list and these, in $work/CHANNE
   "$stormdnf" lock "$work/$channel.toml" >"$work/log" 2>&1 &&
     "$stormdnf" --installroot "$work/$channel" compose "$work/$channel.toml" >"$work/log" 2>&1
 }
+composed() { # composed ROOT PACKAGE...: they are in stormdnf's record (it has no rpmdb)
+  local root=$1 name; shift
+  "$stormdnf" --root "$root" --arch x86_64 list installed >"$work/list"
+  for name in "$@"; do grep "^$name-0:" "$work/list" || { echo "$name is not installed"; return 1; }; done
+}
 echo "== stormkernel: stormdnf"
 compose stormkernel "${kernel[@]}" || { tail -30 "$work/log"; exit 1; }
-installed "$work/stormkernel" "${kernel[@]}"
+composed "$work/stormkernel" "${kernel[@]}"
+find "$work/stormkernel" -name '*rtl8139*' -type f -size +0 | sed "s#^$work/stormkernel##" | grep .
 
 # stormdesk needs xkeyboard-config, whose script stormdnf does not know yet
 # (stormdnf#24). Only that refusal is let through, and it is said.
 echo "== stormdesk: stormdnf"
 unknown=f9c4f6d8dc8431085af4b926b82afa2e24f5ff3f609c1530760d0025430b7c70
 if compose stormdesk stormdesk; then
-  installed "$work/stormdesk" stormdesk
+  composed "$work/stormdesk" stormdesk
+  test -x "$work/stormdesk/usr/bin/stormdesk-shell"
 elif grep -q "RPM Lua script $unknown has no reviewed translation" "$work/log"; then
   echo "NOT INSTALLED: stormdnf refuses xkeyboard-config's script (stormdnf#24)"
 else
