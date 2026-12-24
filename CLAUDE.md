@@ -60,7 +60,8 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 - [x] One build and test round of it (passed at `e168684`)
 - [x] `deploy/test-forge1.sh`: `dnf` and `stormdnf` install from `baseos` and `appstream` on forge1 (passed at `7bf2c62`)
 - [x] stormkernel has uploaded, and a module installs and loads on the Lite live ISO (stormkernel#812, closed)
-- [ ] `deploy/test-forge1.sh` installs from `stormkernel` and `stormdesk` too: `dnf` does both; `stormdnf` refuses stormdesk's `xkeyboard-config` until stormdnf#24
+- [x] `deploy/test-forge1.sh` installs from `stormkernel` (`dnf`, `stormdnf`) and `stormdesk` (`dnf`), passed at `bd30970`
+- [ ] `stormdesk` with `stormdnf`: refused until stormdnf#24 translates `xkeyboard-config`'s script; then raise the pin in `test/stormdnf.sh`
 - [ ] Proof on forge1, once each project has uploaded (left: stormdesk#80, sqlair#318): Fedora's `dnf`, and `stormdnf` on a Lite VM (stormdnf#12), install from each channel
 
 ### Batch #14, #15
