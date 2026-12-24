@@ -32,7 +32,7 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 ### #22: Fedora mirror (owner: the middle path)
 - [x] All metadata, a complete base set, the rest on demand, signatures checked on every fetch; Fedora 43 in `deploy/stormstar.toml`
 - [x] One build and test round (passed at `9e4899a`) and `deploy/test-fedora.sh` (passed at `ecbab87`), then request the component image
-- [ ] On forge1 (stormcentral#2302): `dnf` and `stormdnf` install from it, StormCOS Lite with StormKernel first
+- [ ] On forge1, once stormcentral has upgraded it from v0.9.0 to v0.10.0: `dnf` and `stormdnf` install from it, StormCOS Lite with StormKernel first
 
 ### #20: retention and whole-build uploads
 - [x] `keep_builds` per channel, crash-safe removal, retired names stay taken; a build's packages as one version (RPM and deb)
@@ -43,7 +43,7 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 - [x] One build and test round (passed at `5b6a646`), then request the component image
 - [x] Channels `baseos` and `appstream` (they replace the `lite` of an earlier comment) and package groups (comps), for images composed with `--installroot` (stormcos-lite#40)
 - [x] One build and test round of these (passed at `5564d35`), then request the component image
-- [ ] Apply on forge1 with #11: needs the CA pair, apiserver credential and token files of stormcentral#2302
+- [x] On forge1 at `https://stormstar.storm1.g8.lo`, v0.9.0, applied by stormcentral with its own `deploy.py` (stormcentral#2302)
 - [ ] Proof on forge1: Fedora's `dnf`, and `stormdnf` on a Lite VM (stormdnf#12), install from each channel
 
 ### Batch #14, #15

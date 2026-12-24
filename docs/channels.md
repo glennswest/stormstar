@@ -211,7 +211,7 @@ trust store. On forge1, after its deployment is applied, the prod source for
 an amd64 host is:
 
 ```
-deb [arch=amd64 signed-by=/usr/share/keyrings/storm-rust.asc] https://192.168.31.203:8585/apt/channels/storm-rust/prod/x86_64 storm-rust main
+deb [arch=amd64 signed-by=/usr/share/keyrings/storm-rust.asc] https://stormstar.storm1.g8.lo/apt/channels/storm-rust/prod/x86_64 storm-rust main
 ```
 
 For arm64, change `arch=arm64` and the URL's last segment to `aarch64`.
@@ -220,10 +220,10 @@ checks Packages and its package hashes. Use `--format deb` for package lists,
 promotion and export in `stormstar channel`.
 
 The forge1 RPM file URL, once deployed, is
-`https://192.168.31.203:8585/channels/storm-rust/prod.repo`; its key is
-`https://192.168.31.203:8585/channels/storm-rust/RPM-GPG-KEY-storm-rust`.
+`https://stormstar.storm1.g8.lo/channels/storm-rust/prod.repo`; its key is
+`https://stormstar.storm1.g8.lo/channels/storm-rust/RPM-GPG-KEY-storm-rust`.
 The other channels are beside it, e.g.
-`https://192.168.31.203:8585/channels/stormkernel/dev.repo`.
+`https://stormstar.storm1.g8.lo/channels/stormkernel/dev.repo`.
 
 `deploy/forge1.py` takes an upload token for each project that publishes
 (`--upload-token stormkernel=FILE`, and the same for `stormdesk`, `sqlair` and
