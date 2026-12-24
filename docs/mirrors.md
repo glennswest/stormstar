@@ -97,3 +97,10 @@ and installs from it in a network namespace without a network.
 
 The older repository sync (`stormstar repo`) keeps names and versions only. Its
 metadata has no dependencies, so use a mirror for anything dnf installs from.
+
+## With stormdnf
+
+`deploy/test-fedora.sh` composes the packages of `deploy/stormstar.toml`, `coreutils` and `htop` from the mirror with `stormdnf`, without a network. As of `b19a9fd701`:
+
+- Name `glibc-minimal-langpack` in the blueprint. Otherwise `lock` may pick `glibc-all-langpacks`, which `compose` refuses (stormdnf#20).
+- In a plain user namespace `compose` stops with "Permission denied" if the machine has an IMA policy it may not read. A container's `/sys` has none (stormdnf#19).

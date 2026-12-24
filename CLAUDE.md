@@ -31,7 +31,7 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 ## Work plan
 ### #22: Fedora mirror (owner: the middle path)
 - [x] All metadata, a complete base set, the rest on demand, signatures checked on every fetch; Fedora 43 in `deploy/stormstar.toml`
-- [ ] One build and test round and `deploy/test-fedora.sh`, then request the component image
+- [x] One build and test round (passed at `9e4899a`) and `deploy/test-fedora.sh` (passed at `ecbab87`), then request the component image
 - [ ] On forge1 (stormcentral#2302): `dnf` and `stormdnf` install from it, StormCOS Lite with StormKernel first
 
 ### #20: retention and whole-build uploads
