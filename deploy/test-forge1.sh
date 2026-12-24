@@ -2,8 +2,8 @@
 # The channels that StormStar serves on forge1, from another machine:
 # `sc-build --wait deploy/test-forge1.sh`. It reads only. The CA, the keys and
 # the repository file are the ones Lite's storm-repos has. dnf reads every
-# channel; from each that has packages, and from the Fedora mirror, dnf and
-# stormdnf install.
+# channel; from baseos, appstream, stormkernel, stormdesk and the Fedora mirror,
+# dnf and stormdnf install. sqlair has no packages yet (sqlair#318).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 url=https://stormstar.storm1.g8.lo
@@ -103,4 +103,31 @@ B
 mkdir "$work/image"
 "$stormdnf" --installroot "$work/image" compose "$work/image.toml" 2>/dev/null | tail -1
 chroot "$work/image" /usr/bin/htop --version
+
+# What the two channels need of Fedora's comes from the mirror.
+wanted=(stormkernel stormkernel-module-rtl8139 stormdesk)
+installed() { # installed ROOT: the wanted packages are there, whole
+  rpm --root "$1" -q --qf '%{NAME} %{VERSION}-%{RELEASE} %{VCS} %{RSAHEADER:pgpsig}\n' "${wanted[@]}"
+  rpm --root "$1" -V --nodeps --noscripts "${wanted[@]}" || echo "rpm -V: the differences above"
+  test -x "$1/usr/bin/stormdesk-shell"
+}
+echo "== stormkernel and stormdesk: dnf"
+root=$(dnf_root stormkernel stormdesk)
+fedora_repo "$work/fedora.asc" "$ca" >"$root/etc/yum.repos.d/fedora.repo"
+dnf_in "$root" install "${wanted[@]}" >"$work/log" 2>&1 || { tail -30 "$work/log"; exit 1; }
+installed "$root"
+
+echo "== stormkernel and stormdesk: stormdnf"
+for channel in stormkernel stormdesk; do
+  cp "$work/$channel.asc" "$config/etc/pki/"
+  curl -fsS --cacert "$ca" "$url/channels/$channel/dev.repo" |
+    sed "s#^gpgkey=.*#gpgkey=file:///etc/pki/$channel.asc\nsslcacert=/etc/pki/${ca##*/}#" >"$config/etc/yum.repos.d/$channel.repo"
+done
+sed -e 's/^name = .*/name = "storm"/' \
+  -e 's/^repositories = .*/repositories = ["fedora", "updates", "stormkernel-dev", "stormdesk-dev"]/' \
+  -e "s/^packages = \[/&\"${wanted[0]}\", \"${wanted[1]}\", \"${wanted[2]}\", /" "$work/image.toml" >"$work/storm.toml"
+"$stormdnf" lock "$work/storm.toml" >/dev/null
+mkdir "$work/storm-image"
+"$stormdnf" --installroot "$work/storm-image" compose "$work/storm.toml" 2>"$work/log" | tail -1 || { tail -30 "$work/log"; exit 1; }
+installed "$work/storm-image"
 echo "== passed"
