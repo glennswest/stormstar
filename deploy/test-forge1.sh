@@ -2,7 +2,8 @@
 # The channels that StormStar serves on forge1, from another machine:
 # `sc-build --wait deploy/test-forge1.sh`. It reads only. The CA, the keys and
 # the repository file are the ones Lite's storm-repos has. dnf reads every
-# channel; from each that has packages, dnf and stormdnf install.
+# channel; from each that has packages, and from the Fedora mirror, dnf and
+# stormdnf install.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 url=https://stormstar.storm1.g8.lo
@@ -69,4 +70,37 @@ storm list available
 storm install lite-filesystem lite-release lite-early-init stormcos-install
 storm list installed
 test -x "$root/usr/bin/stormcos-install"
+
+echo "== the Fedora mirror: dnf"
+root=$(mktemp -d -p "$work")
+mkdir -p "$root/etc/yum.repos.d"
+curl -fsS --cacert "$ca" "$url/mirrors/fedora-43/RPM-GPG-KEY-fedora-43" -o "$work/fedora.asc"
+fedora_repo() { # fedora_repo KEY CA
+  curl -fsS --cacert "$ca" "$url/mirrors/fedora-43.repo" | sed "s#^gpgkey=.*#gpgkey=file://$1\nsslcacert=$2#"
+}
+fedora_repo "$work/fedora.asc" "$ca" >"$root/etc/yum.repos.d/fedora.repo"
+dnf_in "$root" install htop @core >"$work/log" 2>&1 || { tail -30 "$work/log"; exit 1; }
+echo "installed: $(rpm --root "$root" -qa | wc -l) packages for htop @core"
+
+echo "== the Fedora mirror: stormdnf composes Lite's list and htop"
+# A container's /sys: see deploy/test-fedora.sh. That takes a network of its
+# own, which this test cannot have, so an empty one hides the IMA policy.
+mount -t tmpfs tmpfs /sys
+config=$work/channels
+mkdir -p "$config/etc/yum.repos.d" "$config/etc/pki"
+cp "$work/fedora.asc" "$ca" "$config/etc/pki/"
+fedora_repo /etc/pki/fedora.asc "/etc/pki/${ca##*/}" >"$config/etc/yum.repos.d/fedora.repo"
+packages=$(python3 -c 'import tomllib,json; print(json.dumps(tomllib.load(open("deploy/stormstar.toml","rb"))["mirrors"][0]["packages"] + ["coreutils", "htop"]))')
+cat >"$work/image.toml" <<B
+name = "image"
+config = "channels"
+repositories = ["fedora", "updates"]
+packages = $packages
+releasever = "43"
+arch = "x86_64"
+B
+"$stormdnf" lock "$work/image.toml" >/dev/null
+mkdir "$work/image"
+"$stormdnf" --installroot "$work/image" compose "$work/image.toml" 2>/dev/null | tail -1
+chroot "$work/image" /usr/bin/htop --version
 echo "== passed"
