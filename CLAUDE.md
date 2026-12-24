@@ -51,7 +51,8 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 - [x] On forge1 at `https://stormstar.storm1.g8.lo`, v0.10.0, applied by stormcentral with its own `deploy.py` (stormcentral#2302)
 - [x] `stormdnf` in the test suite, from each development channel
 - [x] One build and test round of it (passed at `e168684`)
-- [ ] Proof on forge1, once each project has uploaded (stormkernel#812, stormdesk#80, sqlair#318, stormshell#1): Fedora's `dnf`, and `stormdnf` on a Lite VM (stormdnf#12), install from each channel
+- [x] `deploy/test-forge1.sh`: `dnf` and `stormdnf` install from `baseos` and `appstream` on forge1 (passed at `7bf2c62`)
+- [ ] Proof on forge1, once each project has uploaded (stormkernel#812, stormdesk#80, sqlair#318): Fedora's `dnf`, and `stormdnf` on a Lite VM (stormdnf#12), install from each channel
 
 ### Batch #14, #15
 - [x] #14: publish immutable ordinary RPM/APT snapshots, move Library pointer, serve the requested environment's promoted version
