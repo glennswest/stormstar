@@ -186,12 +186,26 @@ class Root:
         return (self.path / "usr/share/storm-demo/version").read_text().split()
 
 
+def storm_roots(work):
+    """Where stormdnf's roots are: it installs only on ext4 and on an overlay,
+    so on anything else an overlay is mounted. In a container / is one."""
+    path = work / "stormdnf"
+    path.mkdir(exist_ok=True)
+    if run("stat", "-f", "-c", "%T", path).stdout.strip() not in ("ext2/ext3", "overlayfs"):
+        layers = [work / f"stormdnf-{name}" for name in ("lower", "upper", "work")]
+        for layer in layers:
+            layer.mkdir()
+        lower, upper, inner = layers
+        run("mount", "-t", "overlay", "overlay", "-o", f"userxattr,lowerdir={lower},upperdir={upper},workdir={inner}", path)
+    return path
+
+
 class StormRoot:
     """The same for stormdnf, set up as Lite's storm-repos sets it up: over
     TLS, with the channel's key and the CA as files of the root."""
 
     def __init__(self, server, env, channel, key_of=None):
-        self.path = pathlib.Path(tempfile.mkdtemp(prefix="stormroot-", dir=server.work))
+        self.path = pathlib.Path(tempfile.mkdtemp(prefix="stormroot-", dir=storm_roots(server.work)))
         repos, keys = self.path / "etc/yum.repos.d", self.path / "etc/pki/rpm-gpg"
         repos.mkdir(parents=True)
         keys.mkdir(parents=True)
@@ -601,6 +615,8 @@ def main():
             log = work / "stormstar.log"
             if results and log.exists() and os.path.isdir(results):
                 shutil.copy(log, results)
+        if os.path.ismount(work / "stormdnf"):
+            subprocess.run(["umount", work / "stormdnf"], check=False)
         shutil.rmtree(work, ignore_errors=True)
         print(json.dumps({"summary": count}), flush=True)
 
