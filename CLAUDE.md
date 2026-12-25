@@ -32,13 +32,14 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 ### #36: channel `benchmark` (stormcos-lite#62)
 - [x] The channel, the rights of `stormcos-lite`'s token, tests and docs
 - [x] One build and test round (passed at `cf20205`), then request the component image
+- [x] Component image `golden-stormstar-ccfaf4bc78f6` (x86_64)
 - [ ] On forge1, applied by stormcentral (stormcentral#2474); then `deploy/test-forge1.sh` reads it
 
 ### #30: a mirror's downloads resume
 - [x] `Range` from the byte reached, metadata kept between syncs, a 20 s stall limit, `more_urls` tried in turn
 - [x] One build and test round and `deploy/test-fedora.sh` (both passed at `b0b33ae`; neither needs forge)
 - [x] Component image `golden-stormstar-85623237d272` (x86_64)
-- [ ] stormcentral puts it on forge1 (stormcentral#2474), with `deploy/stormstar.toml` of v0.10.1 in place of its own URLs
+- [ ] stormcentral puts it on forge1 (stormcentral#2474), with v0.11.0 and its `deploy/stormstar.toml` in place of its own URLs
 
 ### #28: stormstar.g8.lo by a Route on forge1
 - [x] Two passthrough Routes in `deploy/forge1.py`, the certificate checked for each name, the new name in the repository files
