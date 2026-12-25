@@ -31,7 +31,7 @@ old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 ## Work plan
 ### #36: channel `benchmark` (stormcos-lite#62)
 - [x] The channel, the rights of `stormcos-lite`'s token, tests and docs
-- [ ] One build and test round (passed at `c5ae6aa`, before the version was raised), then request the component image
+- [x] One build and test round (passed at `cf20205`), then request the component image
 - [ ] On forge1, applied by stormcentral (stormcentral#2474); then `deploy/test-forge1.sh` reads it
 
 ### #30: a mirror's downloads resume
