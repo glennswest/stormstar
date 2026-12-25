@@ -130,8 +130,8 @@ stormstar channel promote storm-rust --to test
 stormstar channel export storm-rust prod x86_64 --out storm-rust.tar
 ```
 
-The channels are `storm-rust`, and for development `baseos`, `appstream`, `stormkernel`, `stormdesk`
-and `sqlair`. On forge1 a host's repository file is
+The channels are `storm-rust`, and for development `baseos`, `appstream`, `stormkernel`, `stormdesk`,
+`sqlair` and `benchmark`. On forge1 a host's repository file is
 `https://stormstar.g8.lo/channels/<channel>/<stream>.repo` and the
 channel's key `https://stormstar.g8.lo/channels/<channel>/RPM-GPG-KEY-<channel>`.
 Until #28 is applied there, use `stormstar.storm1.g8.lo` for the name.

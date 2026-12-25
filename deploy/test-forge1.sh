@@ -3,7 +3,8 @@
 # `sc-build --wait deploy/test-forge1.sh`. It reads only. The CA, the keys and
 # the repository file are the ones Lite's storm-repos has. dnf reads every
 # channel; from baseos, appstream, stormkernel, stormdesk and the Fedora mirror,
-# dnf and stormdnf install. sqlair has no packages yet (sqlair#318).
+# dnf and stormdnf install. sqlair (sqlair#318) and
+# benchmark (stormcos-lite#62) have no packages yet.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 url=https://stormstar.storm1.g8.lo
@@ -46,7 +47,7 @@ dnf_in() {
 }
 
 echo "== dnf reads every channel, its signature checked"
-for channel in stormkernel stormdesk sqlair baseos appstream; do
+for channel in stormkernel stormdesk sqlair baseos appstream benchmark; do
   root=$(dnf_root "$channel")
   dnf_in "$root" makecache >"$work/log" 2>&1 || { cat "$work/log"; exit 1; }
   echo "$channel: $(packages "$channel" | wc -w) packages: $(packages "$channel")"

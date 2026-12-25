@@ -11,7 +11,7 @@ name = "storm-rust"
 arches = ["x86_64", "aarch64"]
 
 # What is under development, for yum on the lab's machines (#19): every passing
-# build is in `dev` at once, which keeps the newest ten of each package;
+# build is in `dev` at once, which keeps the newest `keep_builds` of each package;
 # `stable` moves on a promotion.
 [[channels]]
 name = "stormkernel"
@@ -44,6 +44,14 @@ name = "appstream"
 arches = ["x86_64"]
 streams = ["dev", "stable"]
 keep_builds = 10
+
+# Test suites and measuring tools, for any Lite or Fedora machine
+# (stormcos-lite#62). Large and rarely changed, so fewer builds are kept.
+[[channels]]
+name = "benchmark"
+arches = ["x86_64"]
+streams = ["dev", "stable"]
+keep_builds = 3
 
 # Fedora for StormCOS Lite, with or without the internet (#22): all metadata,
 # this base set with everything it may need, and any other package from the

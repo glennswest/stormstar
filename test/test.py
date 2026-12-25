@@ -33,7 +33,7 @@ RPMS = pathlib.Path(os.environ.get("STORMSTAR_RPMS", "/rpms"))
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 ARCHES = ("x86_64", "aarch64")
 CHANNEL = "storm-rust"
-DEV_CHANNELS = ("stormkernel", "stormdesk", "sqlair", "baseos", "appstream")
+DEV_CHANNELS = ("stormkernel", "stormdesk", "sqlair", "baseos", "appstream", "benchmark")
 
 
 class Infrastructure(Exception):

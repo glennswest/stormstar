@@ -31,6 +31,7 @@ upload → Library → Test → Prod → export → stormchannel (the public ups
 | `sqlair` | SQLAir's library, CLI and tools | x86_64 | `dev` → `stable` |
 | `baseos` | StormCOS Lite's core: init, shell and core userland, stormdnf, SSH | x86_64 | `dev` → `stable` |
 | `appstream` | what is layered on it: admin tools, hwutils, cloud-init | x86_64 | `dev` → `stable` |
+| `benchmark` | test suites and measuring tools: LTP, gVisor's syscall tests, fio (stormcos-lite#62) | x86_64 | `dev` → `stable` |
 
 They are configured in [deploy/stormstar.toml](../deploy/stormstar.toml), which
 the image and the forge1 pod both use. A channel's **streams** are its
@@ -42,7 +43,7 @@ channel cannot be changed once the channel exists: the start is refused.
 
 ### What is kept
 
-`keep_builds = K` on a channel (the development channels: 10) bounds
+`keep_builds = K` on a channel (the development channels: 10, `benchmark`: 3) bounds
 what its first stream holds. A new version there has the newest K uploads of
 each package name. The versions kept are the first stream's last K (at least
 4) and the last 4 of each later stream, so a version `stable` serves, or could
@@ -190,7 +191,7 @@ are both checked against the channel's key. dnf shows the key's fingerprint the
 first time: compare it with `signing_key` in `stormstar channel list`.
 `test.repo` and `library.repo` follow the earlier environments.
 
-For `stormkernel`, `stormdesk`, `sqlair`, `baseos` and `appstream` the files are `dev.repo` (the
+For `stormkernel`, `stormdesk`, `sqlair`, `baseos`, `appstream` and `benchmark` the files are `dev.repo` (the
 repository id `stormkernel-dev`) and `stable.repo` (`stormkernel`):
 
 ```bash
@@ -231,7 +232,8 @@ The other channels are beside it, e.g.
 `appstream`: `stormcos-lite`, `stormshell`, `stormshell-admin`, `stormdnf`,
 `tinycloudinit` and `hwutils`) and one promotion
 token, `stormstar-release`, for every channel. `stormkernel`'s and
-`stormcos-lite`'s may also set their channel's groups. A project can be added
+`stormcos-lite`'s may also set their channels' groups; `stormcos-lite`'s is for
+`benchmark` too. A project can be added
 later: run it again with all the tokens. It writes only their hashes.
 
 It serves two names, `stormstar.g8.lo` and `stormstar.storm1.g8.lo`, by an

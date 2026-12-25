@@ -589,7 +589,7 @@ fn the_shipped_configuration_opens_its_channels() {
     for c in &mut config.channels {
         c.key_bits = 2048;
     }
-    for name in ["stormkernel", "stormdesk", "sqlair", "baseos", "appstream"] {
+    for name in ["stormkernel", "stormdesk", "sqlair", "baseos", "appstream", "benchmark"] {
         let c = config.channels.iter().find(|c| c.name == name).unwrap();
         assert_eq!((c.arches.clone(), c.streams.clone()), (vec!["x86_64".to_string()], vec!["dev".to_string(), "stable".to_string()]));
     }

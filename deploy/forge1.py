@@ -33,7 +33,7 @@ UPLOADERS = {
     'stormkernel': (['stormkernel'], ['glennswest/stormkernel*']),
     'stormdesk': (['stormdesk'], ['glennswest/stormdesk*']),
     'sqlair': (['sqlair'], ['glennswest/sqlair']),
-    'stormcos-lite': (['baseos', 'appstream'], ['glennswest/stormcos-lite']),
+    'stormcos-lite': (['baseos', 'appstream', 'benchmark'], ['glennswest/stormcos-lite']),
     'stormshell': (['baseos'], ['glennswest/stormshell']),
     'stormdnf': (['baseos'], ['glennswest/stormdnf']),
     'stormshell-admin': (['baseos', 'appstream'], ['glennswest/stormshell-admin']),
