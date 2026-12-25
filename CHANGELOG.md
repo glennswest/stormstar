@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [v0.11.0] — 2026-12-25
+
+### Added
+- **Channel `benchmark` (#36)**: the syscall test suites and measuring tools of stormcos-lite#62; x86_64, `dev` and `stable`, three builds kept. `stormcos-lite`'s token of `deploy/forge1.py` may upload to it and set its groups
+- `deploy/test-forge1.sh` also installs from `stormkernel` and `stormdesk` (#19)
+
 ## [v0.10.1] — 2026-12-23
 
 ### Fixed

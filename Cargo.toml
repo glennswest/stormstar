@@ -1,6 +1,6 @@
 [package]
 name = "stormstar"
-version = "0.10.1"
+version = "0.11.0"
 edition = "2021"
 authors = ["Glenn West"]
 description = "Lightweight RPM and APT content management for edge deployments"

@@ -6,7 +6,7 @@ Cloudflare store (stormchannel) mirrors what is promoted here, and nothing is
 published there from anywhere else.
 
 ## Version
-Current: **0.10.1**. The one location is `Cargo.toml` (the binary and the health
+Current: **0.11.0**. The one location is `Cargo.toml` (the binary and the health
 route read `CARGO_PKG_VERSION`), plus `Cargo.lock` and this line.
 
 ## Layout
@@ -29,6 +29,11 @@ Database models are encoded with bincode: a field added to an existing model mak
 old rows unreadable, whatever `#[serde(default)]` says. Add a new model instead.
 
 ## Work plan
+### #36: channel `benchmark` (stormcos-lite#62)
+- [x] The channel, the rights of `stormcos-lite`'s token, tests and docs
+- [ ] One build and test round (passed at `c5ae6aa`, before the version was raised), then request the component image
+- [ ] On forge1, applied by stormcentral (stormcentral#2474); then `deploy/test-forge1.sh` reads it
+
 ### #30: a mirror's downloads resume
 - [x] `Range` from the byte reached, metadata kept between syncs, a 20 s stall limit, `more_urls` tried in turn
 - [x] One build and test round and `deploy/test-fedora.sh` (both passed at `b0b33ae`; neither needs forge)
